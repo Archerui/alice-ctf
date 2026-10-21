@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -10,6 +10,13 @@ from pydantic import BaseModel, Field, TypeAdapter
 class RunCommandAction(BaseModel):
     action: Literal["run_command"]
     command: str = Field(min_length=1)
+    rationale: str = ""
+
+
+class CallToolAction(BaseModel):
+    action: Literal["call_tool"]
+    tool: str = Field(min_length=1)
+    arguments: dict[str, Any] = Field(default_factory=dict)
     rationale: str = ""
 
 
@@ -35,7 +42,7 @@ class SetPlanAction(BaseModel):
 
 
 AgentAction = Annotated[
-    RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+    CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
     Field(discriminator="action"),
 ]
 
@@ -91,17 +98,26 @@ def parse_action(text: str) -> AgentAction:
 def action_schema_hint() -> str:
     return (
         'Return exactly one JSON object: '
+        '{"action":"call_tool","tool":"read_file","arguments":{"path":"solve.py"},'
+        '"rationale":"..."}, '
         '{"action":"run_command","command":"...","rationale":"..."}, '
+        '{"action":"set_plan","summary":"...","chosen_strategy":"...",'
+        '"steps":["..."],"alternatives":["..."],"rationale":"..."}, '
         '{"action":"submit_flag","flag":"flag{...}","rationale":"..."}, '
-        'or {"action":"finish","status":"give_up","rationale":"..."}.'
+        'or {"action":"finish","status":"give_up","rationale":"..."}. '
+        'For call_tool, choose a tool and arguments from available_tools. '
+        'The host assigns call_id, run_id, and workspace_id; do not generate them.'
     )
 
 
 def planning_action_schema_hint() -> str:
     return (
         'Return exactly one JSON object. During planning you may use '
+        '{"action":"call_tool","tool":"read_file","arguments":{"path":"chall.py"},'
+        '"rationale":"..."} from available_tools, or '
         '{"action":"run_command","command":"...","rationale":"..."} to inspect '
         'the challenge, or finish planning with '
         '{"action":"set_plan","summary":"...","chosen_strategy":"...",'
-        '"steps":["..."],"alternatives":["..."],"rationale":"..."}.'
+        '"steps":["..."],"alternatives":["..."],"rationale":"..."}. '
+        'The host assigns call_id, run_id, and workspace_id; do not generate them.'
     )

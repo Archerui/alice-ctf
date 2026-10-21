@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +17,7 @@ import typer
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
+from rich.text import Text
 
 from .artifacts import load_trace_events, summarize_run_duration, write_success_artifacts
 from .clean import clean_ai_ctfer
@@ -22,8 +26,10 @@ from .executor import DockerExecutor
 from .i18n import display_language, phase_name, t
 from .llm import StaticLLMClient, create_llm_client
 from .loop import AgentLoop
+from .logger import RunLogger
 from .model_interface import model_names_help, provider_api_key_statuses
-from .schema import SAMPLE_CHALLENGE_YAML, load_challenge
+from .persistence import EnvironmentMismatchError, RunManifest
+from .schema import SAMPLE_CHALLENGE_YAML, Challenge, LLMConfig, load_challenge
 from .smoke import SMOKE_FLAG, SMOKE_HEX, write_smoke_challenge
 
 
@@ -186,11 +192,19 @@ def solve(
     ] = None,
     max_steps: Annotated[
         int | None,
-        typer.Option("--max-steps", help="Override schema max step count."),
+        typer.Option("--max-steps", help="Override the step limit (Supervisor rounds in multi-agent mode)."),
     ] = None,
     planning_steps: Annotated[
         int | None,
-        typer.Option("--planning-steps", help="Override planning phase step count."),
+        typer.Option("--planning-steps", help="Override the single-agent planning step count."),
+    ] = None,
+    multi_agent: Annotated[
+        bool,
+        typer.Option("--multi-agent", help="Use a Supervisor, isolated Solvers, and an independent Verifier."),
+    ] = False,
+    workers: Annotated[
+        int | None,
+        typer.Option("--workers", min=1, max=4, help="Maximum concurrent Solvers (default: 2); also enables multi-agent mode."),
     ] = None,
     fake_llm_response: Annotated[
         str | None,
@@ -201,7 +215,7 @@ def solve(
         ),
     ] = None,
 ) -> None:
-    """Run the single-agent solver loop for one challenge."""
+    """Solve one challenge, optionally with a team of agents."""
     language = load_config().language
     workdir = workdir.resolve()
     challenge = load_challenge(workdir, schema.resolve() if schema else None)
@@ -215,7 +229,15 @@ def solve(
     loop_kwargs = {}
     if planning_steps is not None:
         loop_kwargs["planning_steps"] = planning_steps
-    result = AgentLoop(
+    if schema is not None:
+        loop_kwargs["source_schema_path"] = schema.resolve()
+    use_team = multi_agent or workers is not None
+    if use_team:
+        loop_kwargs["workers"] = workers if workers is not None else 2
+        if fake_llm_response is not None:
+            loop_kwargs["llm_factory"] = lambda *_args, **_kwargs: StaticLLMClient(fake_llm_response)
+    loop_class = _create_team_loop if use_team else AgentLoop
+    loop = loop_class(
         challenge=challenge,
         challenge_dir=workdir,
         llm=llm,
@@ -224,15 +246,208 @@ def solve(
         on_event=lambda event, payload: _print_event(event, payload, language),
         language=language,
         **loop_kwargs,
-    ).run()
+    )
+    _run_and_report(loop, challenge=challenge, challenge_dir=workdir, language=language)
+
+
+@app.command("r")
+@app.command()
+def resume(
+    run: Annotated[
+        str | None,
+        typer.Argument(help="Challenge directory or saved run path/name/ID. Defaults to the latest run here."),
+    ] = None,
+    workdir: Annotated[
+        Path,
+        typer.Option("--workdir", "-w", help="Challenge directory used to look up a run name or run_id."),
+    ] = Path("."),
+    fake_llm_response: Annotated[
+        str | None,
+        typer.Option("--fake-llm-response", help="Testing hook: fixed JSON model response.", hidden=True),
+    ] = None,
+) -> None:
+    """Resume the latest run in this challenge, or select a saved run."""
+    language = load_config().language
+    resume_context: dict[str, bool] = {}
+
+    def on_event(event, payload):
+        if event == "run_resumed":
+            resume_context["completed"] = bool(payload.get("completed"))
+        _print_event(event, payload, language)
+
+    try:
+        run_dir = _resolve_run_dir(run, workdir.resolve())
+        if not (run_dir / "manifest.json").is_file() or not (run_dir / "checkpoints.sqlite").is_file():
+            raise ValueError(_message(
+                language,
+                en="This run has no recovery manifest/checkpoint. A stage 1 state.json snapshot cannot be resumed.",
+                zh="该运行缺少恢复清单或 checkpoint；第 1 阶段的 state.json 快照无法直接恢复。",
+            ))
+        manifest = RunManifest.load(run_dir)
+        language = manifest.language
+        challenge = Challenge.model_validate(manifest.challenge)
+        challenge_dir = Path(manifest.challenge_dir)
+        llm = StaticLLMClient(fake_llm_response) if fake_llm_response else _DeferredLLMClient(challenge.model)
+        team_config = getattr(manifest, "team_config", None)
+        loop_kwargs = {}
+        if team_config is not None:
+            loop_kwargs["workers"] = team_config["workers"]
+            if fake_llm_response is not None:
+                loop_kwargs["llm_factory"] = lambda *_args, **_kwargs: StaticLLMClient(fake_llm_response)
+        loop_class = _create_team_loop if team_config is not None else AgentLoop
+        loop = loop_class(
+            challenge=challenge,
+            challenge_dir=challenge_dir,
+            llm=llm,
+            executor=DockerExecutor(),
+            logger=RunLogger(run_dir),
+            planning_steps=manifest.planning_steps,
+            on_plan=lambda plan: _print_plan(plan, language),
+            on_event=on_event,
+            language=language,
+            resume=True,
+            **loop_kwargs,
+        )
+    except Exception as exc:
+        console.print(_message(language, en="Cannot resume:", zh="无法恢复："), str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from None
+
+    console.print(_message(language, en="Resuming run:", zh="恢复运行："), str(run_dir), style="cyan", markup=False, soft_wrap=True)
+    _run_and_report(loop, challenge=challenge, challenge_dir=challenge_dir, language=language, resume_context=resume_context)
+
+
+def _create_team_loop(**kwargs):
+    # Keep single-agent startup independent of the optional team runtime.
+    from .team_runtime import TeamLoop
+
+    return TeamLoop(**kwargs)
+
+
+class _DeferredLLMClient:
+    """Finished or blocked runs can be inspected without API credentials."""
+
+    def __init__(self, model_config: LLMConfig) -> None:
+        self.model_config = model_config
+        self.client = None
+
+    def complete(self, messages, **kwargs) -> str:
+        if self.client is None:
+            self.client = create_llm_client(self.model_config)
+        return self.client.complete(messages, **kwargs)
+
+
+def _latest_run_dir(workdir: Path) -> Path:
+    """Choose once, before validation; never silently fall back to an older run."""
+    runs_dir = workdir / ".ai-ctfer" / "runs"
+    candidates = [path for path in runs_dir.iterdir() if path.is_dir()] if runs_dir.is_dir() else []
+    if not candidates:
+        command = "ai-ctfer s"
+        if workdir != Path.cwd().resolve():
+            command += " " + shlex.quote(str(workdir))
+        raise ValueError(f"No saved runs in {workdir}. Start a new solve with: {command}")
+
+    def created_key(path: Path) -> tuple[float, int, str]:
+        # Standard names encode creation time. Their mtime changes on resume.
+        match = re.fullmatch(r"(\d{8}_\d{6})(?:_(\d+))?", path.name)
+        if match:
+            try:
+                created = datetime.strptime(match[1], "%Y%m%d_%H%M%S").replace(tzinfo=UTC)
+                return created.timestamp(), int(match[2] or 1), path.name
+            except ValueError:
+                pass
+        # Programmatic/custom run names have no encoded creation timestamp.
+        return path.stat().st_mtime, 0, path.name
+
+    return max(candidates, key=created_key).resolve()
+
+
+def _resolve_run_dir(run: str | None, workdir: Path) -> Path:
+    """Omitted references and challenge paths select the latest local run."""
+    if run is None:
+        return _latest_run_dir(workdir)
+    supplied = Path(run).expanduser()
+    if supplied.is_dir():
+        supplied = supplied.resolve()
+        if (supplied / ".ai-ctfer").is_dir():
+            return _latest_run_dir(supplied)
+        if (
+            any((supplied / name).exists() for name in ("manifest.json", "checkpoints.sqlite", "state.json"))
+            or (supplied.parent.name == "runs" and supplied.parent.parent.name == ".ai-ctfer")
+        ):
+            return supplied
+        return _latest_run_dir(supplied)
+    runs_dir = workdir / ".ai-ctfer" / "runs"
+    if supplied.name != run or supplied.is_absolute():
+        raise ValueError(f"Run directory does not exist: {run}")
+    named = runs_dir / run
+    if named.is_dir():
+        return named.resolve()
+    matches = []
+    if runs_dir.is_dir():
+        for candidate in sorted(runs_dir.iterdir()):
+            if not candidate.is_dir():
+                continue
+            try:
+                manifest = RunManifest.load(candidate)
+            except (OSError, ValueError, EnvironmentMismatchError):
+                continue
+            if manifest.run_id == run:
+                matches.append(candidate.resolve())
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple runs have run_id {run}; specify an explicit run directory.")
+    raise ValueError(f"Run not found: {run} (searched {runs_dir})")
+
+
+def _print_resume_hint(loop: AgentLoop, language) -> None:
+    run_dir = loop.logger.run_dir.resolve()
+    console.print(_message(language, en="Run directory:", zh="运行目录："), str(run_dir), markup=False, soft_wrap=True)
+    challenge_dir = getattr(loop, "challenge_dir", None)
+    # Keep the shortcut pinned to this run if another run has since been started.
+    use_latest = False
+    if challenge_dir is not None and challenge_dir.resolve() == Path.cwd().resolve():
+        try:
+            use_latest = _latest_run_dir(challenge_dir) == run_dir
+        except (OSError, ValueError):
+            pass
+    console.print(
+        _message(language, en="Resume with:", zh="恢复命令："),
+        "ai-ctfer r" if use_latest else f"ai-ctfer resume {shlex.quote(str(run_dir))}",
+        markup=False,
+        soft_wrap=True,
+    )
+
+
+def _run_and_report(
+    loop: AgentLoop, *, challenge: Challenge, challenge_dir: Path, language,
+    resume_context: dict[str, bool] | None = None,
+) -> None:
+    try:
+        result = loop.run()
+    except KeyboardInterrupt:
+        console.print(_message(language, en="Run interrupted.", zh="运行已中断。"), style="yellow")
+        _print_resume_hint(loop, language)
+        raise typer.Exit(code=130) from None
+    except Exception as exc:
+        console.print(_message(language, en="Run failed:", zh="运行失败："), str(exc), style="red", markup=False)
+        _print_resume_hint(loop, language)
+        raise typer.Exit(code=1) from None
 
     if result.flag:
         elapsed = summarize_run_duration(load_trace_events(result.run_dir), language)
         console.print(f"[green]{t(language, 'solved')}[/green] {result.flag}")
         console.print(f"[green]{_message(language, en='Elapsed:', zh='总用时：')}[/green] {elapsed}")
+        if resume_context and resume_context.get("completed"):
+            console.print(_message(
+                language,
+                en="This run was already complete; saved results were reused.",
+                zh="该运行已完成，已复用保存的结果。",
+            ))
+            return
         try:
             artifacts = write_success_artifacts(
-                challenge_dir=workdir,
+                challenge_dir=challenge_dir,
                 run_dir=result.run_dir,
                 challenge=challenge,
                 flag=result.flag,
@@ -249,6 +464,15 @@ def solve(
         console.print(f"[yellow]{t(language, 'finished_status')}[/yellow] {result.status}")
         if result.reason:
             console.print(result.reason)
+
+    if result.status == "recovery_blocked":
+        console.print(_message(
+            language,
+            en="Recovery stopped. Check the saved run and environment before retrying; uncertain tool effects are not replayed automatically.",
+            zh="恢复已停止。请先检查保存的运行和环境；结果未知的工具操作不会自动重放。",
+        ), style="yellow")
+    if result.status in {"interrupted", "error", "recovery_blocked"}:
+        _print_resume_hint(loop, language)
 
     if result.status not in {"success", "done"}:
         raise typer.Exit(code=1)
@@ -399,46 +623,97 @@ def _print_plan(plan, language) -> None:
 
 
 def _print_event(event: str, payload: dict, language) -> None:
+    # Keep the label and message in one Rich print so worker threads cannot
+    # interleave a task label with another child's output.
+    emit = console.print
+    role, task_id = payload.get("role"), payload.get("task_id")
+    if role in {"solver", "verifier"} and task_id:
+        emit = partial(console.print, Text(f"[{role}:{task_id}]", style="dim"))
+    if event == "team_started":
+        emit(
+            _message(language, en="Agent team started; maximum concurrent Solvers:", zh="多 Agent 已启动；Solver 并发上限："),
+            payload.get("workers", 2), style="cyan", markup=False,
+        )
+        return
+    if event == "team_dispatch":
+        emit(
+            _message(language, en="Supervisor dispatched subtasks.", zh="Supervisor 已分配子任务。"),
+            style="cyan", markup=False,
+        )
+        return
+    if event == "team_worker_done":
+        emit(
+            _message(language, en="Solver finished:", zh="Solver 已结束："),
+            payload.get("task_id", "solver"), payload.get("status", "done"),
+            style="blue", markup=False,
+        )
+        return
+    if event == "team_verified":
+        emit(
+            _message(language, en="Verifier result:", zh="Verifier 检查结果："),
+            payload.get("task_id", ""), payload.get("verdict", payload.get("status", "uncertain")),
+            style="cyan", markup=False,
+        )
+        return
+    if event == "run_resumed":
+        phase = phase_name(language, payload.get("phase", "solve"))
+        next_nodes = ", ".join(payload.get("next_nodes", [])) or _message(language, en="finished", zh="已完成")
+        emit(
+            _message(language, en="Checkpoint:", zh="恢复位置："),
+            f"{phase}, step={payload.get('step', 0)}, next={next_nodes}",
+            style="cyan", markup=False,
+        )
+        return
     if event == "run_started":
-        console.print(f"[cyan]{t(language, 'run_started')}[/cyan]")
+        emit(f"[cyan]{t(language, 'run_started')}[/cyan]")
         return
     if event == "llm_wait":
         phase = phase_name(language, payload["phase"])
-        console.print("[dim]" + t(language, "llm_wait", phase=phase) + "[/dim]")
+        emit("[dim]" + t(language, "llm_wait", phase=phase) + "[/dim]")
         return
     if event == "command_start":
         phase = phase_name(language, payload["phase"])
         summary = _command_summary(payload.get("command", ""), payload.get("rationale", ""), language)
-        console.print(
+        emit(
             f"[blue]{t(language, 'command_start_brief', phase=phase, summary=summary)}[/blue]"
         )
+        return
+    if event == "tool_start":
+        phase = phase_name(language, payload["phase"])
+        summary = payload.get("rationale") or payload["tool"]
+        emit(f"[blue]{phase}: {summary}[/blue]", highlight=False)
+        return
+    if event == "tool_done":
+        if payload["status"] != "success":
+            phase = phase_name(language, payload["phase"])
+            emit("[dim]" + t(language, "command_done_failed", phase=phase) + "[/dim]")
         return
     if event == "command_done":
         candidates = payload.get("candidate_count", 0)
         phase = phase_name(language, payload["phase"])
         if candidates:
-            console.print(
+            emit(
                 "[dim]"
                 + t(language, "command_done_candidates", phase=phase, count=candidates)
                 + "[/dim]"
             )
         elif payload["timed_out"]:
-            console.print("[dim]" + t(language, "command_done_timeout", phase=phase) + "[/dim]")
+            emit("[dim]" + t(language, "command_done_timeout", phase=phase) + "[/dim]")
         elif payload["exit_code"] != 0:
-            console.print("[dim]" + t(language, "command_done_failed", phase=phase) + "[/dim]")
+            emit("[dim]" + t(language, "command_done_failed", phase=phase) + "[/dim]")
         return
     if event == "command_skipped":
-        console.print(
+        emit(
             "[dim]"
             + t(language, "command_skipped", phase=phase_name(language, payload["phase"]))
             + "[/dim]"
         )
         return
     if event == "plan_ready":
-        console.print(f"[cyan]{t(language, 'planning_complete')}[/cyan]")
+        emit(f"[cyan]{t(language, 'planning_complete')}[/cyan]")
         return
     if event == "flag_submitted":
-        console.print(
+        emit(
             "[cyan]"
             + t(
                 language,

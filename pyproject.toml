@@ -13,6 +13,8 @@ authors = [
   {name = "ai-ctfer contributors"},
 ]
 dependencies = [
+  "langgraph>=1.0,<2",
+  "langgraph-checkpoint-sqlite>=3.0,<4",
   "openai",
   "pydantic>=2",
   "pyyaml",
@@ -35,6 +37,10 @@ where = ["src"]
 ai_ctfer = [
   "prompts/*.md",
   "prompts/skills/*.md",
+  "knowledge/README.md",
+  "knowledge/skills/*/SKILL.md",
+  "knowledge/skills/*/references/*.md",
+  "knowledge/cases/*.yml",
   "sandbox/Dockerfile",
   "sandbox/rsa_factordb.py",
 ]

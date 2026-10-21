@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.pytest-tmp*/
+.venv/
 .mypy_cache/
 .ruff_cache/
 .coverage
@@ -14,7 +16,6 @@ ai-ctfer-notes.md
 
 # Local test workspaces and generated test folders
 test/
-tests/
 test-*/
 test_*/
 

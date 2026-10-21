@@ -31,6 +31,8 @@ class CommandResult:
     timed_out: bool = False
     truncated: bool = False
     guard_warnings: list[str] | None = None
+    raw_stdout: str | None = None
+    raw_stderr: str | None = None
 
     def observation(self) -> str:
         status = "timed out" if self.timed_out else f"exit {self.exit_code}"
@@ -59,9 +61,37 @@ def truncate_text(text: str | bytes | None, max_chars: int) -> tuple[str, bool]:
 
 
 class DockerExecutor:
-    def __init__(self, image_name: str = DEFAULT_IMAGE_NAME) -> None:
+    def __init__(self, image_name: str = DEFAULT_IMAGE_NAME, *, network_mode: str = "bridge") -> None:
+        if network_mode not in {"bridge", "none"}:
+            raise ValueError("network_mode must be bridge or none")
         self.image_name = image_name
+        self.network_mode = network_mode
         self._image_ready = False
+
+    def persistence_identity(self) -> dict[str, object]:
+        """Inspect identity without building an image or starting a container."""
+        with resources.as_file(resources.files("ai_ctfer").joinpath("sandbox")) as sandbox_dir:
+            context_hash = sandbox_context_hash(sandbox_dir)
+        image_id: str | None = None
+        image_context_hash: str | None = None
+        if shutil.which("docker"):
+            inspected = subprocess.run(
+                ["docker", "image", "inspect", "-f", "{{.Id}}", self.image_name],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=False, timeout=10,
+            )
+            if inspected.returncode == 0:
+                image_id = inspected.stdout.strip() or None
+                image_context_hash = inspect_image_context_hash(self.image_name)
+        return {
+            "image_name": self.image_name,
+            "image_id": image_id,
+            "image_context_hash": image_context_hash,
+            "sandbox_context_hash": context_hash,
+            "network": self.network_mode,
+            "memory": "1g", "cpus": "2", "pids_limit": 256,
+            "uid": os.getuid(), "gid": os.getgid(),
+        }
 
     def ensure_available(self) -> None:
         if not shutil.which("docker"):
@@ -118,7 +148,7 @@ class DockerExecutor:
             )
 
         self.ensure_image()
-        network = docker_network_mode(remote)
+        network = self.network_mode
         docker_command = [
             "docker",
             "run",
@@ -172,6 +202,8 @@ class DockerExecutor:
                 duration_sec=duration,
                 truncated=stdout_truncated or stderr_truncated,
                 guard_warnings=guard.warnings,
+                raw_stdout=completed.stdout,
+                raw_stderr=completed.stderr,
             )
         except subprocess.TimeoutExpired as exc:
             duration = time.monotonic() - started
@@ -186,7 +218,15 @@ class DockerExecutor:
                 timed_out=True,
                 truncated=stdout_truncated or stderr_truncated,
                 guard_warnings=guard.warnings,
+                raw_stdout=_output_text(exc.stdout),
+                raw_stderr=_output_text(exc.stderr),
             )
+
+
+def _output_text(value: str | bytes | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value or ""
 
 
 def inspect_image_context_hash(image_name: str) -> str | None:
@@ -203,6 +243,7 @@ def inspect_image_context_hash(image_name: str) -> str | None:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=False,
+        timeout=10,
     )
     if completed.returncode != 0:
         return None

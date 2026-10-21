@@ -3,7 +3,7 @@ import os
 import time
 from pathlib import Path
 
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 
 Message = dict
@@ -285,6 +285,11 @@ def is_retryable_model_error(exc):
     text = str(exc).lower()
     if "flagged" in text or "cybersecurity risk" in text or "invalid_request_error" in text:
         return False
+    if isinstance(exc, (APIConnectionError, ConnectionError, TimeoutError)):
+        return True
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and (status in {408, 409, 429} or 500 <= status < 600):
+        return True
     retry_markers = [
         "error code: 408",
         "error code: 409",

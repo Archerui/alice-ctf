@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -74,6 +75,24 @@ def write_solve_artifact(
 
 
 def find_solution_script(run_dir: Path) -> Path | None:
+    team_success = _load_team_success(run_dir)
+    if team_success is not None:
+        # A team export must use the selected worker's published script, never
+        # an unrelated original attachment that happens to have a script name.
+        published = {entry["name"]: entry for entry in team_success["scripts"]}
+        for name in SCRIPT_CANDIDATE_NAMES:
+            if name not in published:
+                continue
+            entry = published[name]
+            if entry.get("published_path") != f"work/{name}":
+                raise ValueError("Invalid published team script path")
+            path = run_dir / "work" / name
+            if (run_dir / "work").is_symlink() or path.is_symlink() or not path.is_file():
+                raise ValueError("Published team script is missing or redirected")
+            if hashlib.sha256(path.read_bytes()).hexdigest() != entry.get("sha256"):
+                raise ValueError("Published team script content changed")
+            return path
+        return None
     work_dir = run_dir / "work"
     if not work_dir.exists():
         return None
@@ -185,6 +204,7 @@ def build_writeup(
     commands = summarize_commands(trace_events, language)
     candidate_summary = summarize_candidates(candidate_log)
     failed_attempts = summarize_failed_attempts(trace_events, candidate_log, language)
+    team_summary = summarize_team_success(run_dir, language)
 
     if language == "zh":
         return "\n".join(
@@ -213,6 +233,8 @@ def build_writeup(
                 "## Flag 候选与校验",
                 "",
                 candidate_summary or "（没有候选日志）",
+                "",
+                team_summary,
                 "",
                 "## 运行摘要",
                 "",
@@ -252,6 +274,8 @@ def build_writeup(
             "",
             candidate_summary or "(no candidate log)",
             "",
+            team_summary,
+            "",
             "## Run Summary",
             "",
             summary or "(no summary)",
@@ -262,6 +286,71 @@ def build_writeup(
             "",
         ]
     )
+
+
+def _load_team_success(run_dir: Path) -> dict | None:
+    path = run_dir / "team_success.json"
+    if path.is_symlink():
+        raise ValueError("Team success record cannot be a symlink")
+    if not path.exists():
+        return None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(payload, dict) or payload.get("schema_version") != 1
+            or not isinstance(payload.get("worker_result"), dict)
+            or not isinstance(payload.get("verification"), dict)
+            or not isinstance(payload.get("scripts"), list)):
+        raise ValueError("Invalid team success record")
+    return payload
+
+
+def summarize_team_success(run_dir: Path, language: Language) -> str:
+    payload = _load_team_success(run_dir)
+    if payload is None:
+        return ""
+    worker = payload["worker_result"]
+    verification = payload["verification"]
+    zh = language == "zh"
+    lines = [
+        "## 多 Agent 来源与独立检查" if zh else "## Team Provenance and Independent Checks",
+        "",
+        f"- Solver: task={worker.get('task_id')}, run={worker.get('run_id')}, path={payload.get('worker_run_dir')}",
+        f"- Verifier: task={verification.get('task_id')}, run={verification.get('run_id')}, path={payload.get('verifier_run_dir')}",
+        f"- {'结论' if zh else 'Verdict'}: {verification.get('verdict')}",
+        f"- {'原始报告' if zh else 'Saved reports'}: `{run_dir / 'team_success.json'}`",
+        "",
+        str(verification.get("summary", "")),
+        "",
+    ]
+    for check in verification.get("checks", []):
+        lines.append(f"- {check.get('result')}: {check.get('method')} (call={check.get('call_id')})")
+        for ref in check.get("evidence", []):
+            lines.append(
+                f"  - run={ref.get('run_id')}, call={ref.get('call_id')}, artifact={ref.get('artifact_id') or '(none)'}"
+            )
+            if ref.get("quote"):
+                lines.append(f"    {'证据摘录' if zh else 'Evidence excerpt'}: {shorten(str(ref['quote']), 1000)}")
+    lines.append("")
+    if payload.get("reproduction_status") == "no_reproduction_script":
+        lines.append(
+            "未选出独立解题脚本；生成的 solve.py 仅保存最终 flag，打印该值不代表复现了解题过程。"
+            if zh else
+            "No standalone solve script was selected. The generated solve.py preserves the final flag; printing it is not a reproduction."
+        )
+    for script in payload["scripts"]:
+        lines.append(
+            f"- {script.get('source_path')} → {script.get('published_path')}, SHA-256: {script.get('sha256')}"
+        )
+    for ref in payload.get("evidence_artifacts", []):
+        lines.append(
+            f"- {'证据' if zh else 'Evidence'}: {ref.get('source_path')}, SHA-256: {ref.get('artifact', {}).get('sha256')}"
+        )
+    lines.extend([
+        "",
+        "验证范围以上述实际检查为准；平台接受状态只有在对应证据明确记录时才能确认。"
+        if zh else
+        "Verification is limited to the recorded checks; competition acceptance requires corresponding evidence.",
+    ])
+    return "\n".join(lines)
 
 
 def summarize_run_duration(events: list[dict[str, object]], language: Language) -> str:

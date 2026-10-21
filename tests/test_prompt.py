@@ -1,0 +1,277 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from ai_ctfer.prompt import (
+    PromptBuilder,
+    build_candidate_validation_messages,
+    build_repair_messages,
+    compact_history,
+    skill_for_category,
+)
+from ai_ctfer.loop import PlanResult
+from ai_ctfer.schema import Category, Challenge
+
+
+def test_prompt_skill_selection() -> None:
+    assert skill_for_category(Category.PWN) == "pwn.md"
+    assert skill_for_category(Category.UNKNOWN) == "unknown.md"
+
+
+def test_crypto_skill_prefers_factordb_for_rsa() -> None:
+    crypto_skill = Path("src/ai_ctfer/prompts/skills/crypto.md").read_text()
+
+    assert "rsa_factordb" in crypto_skill
+    assert "https://factordb.com/api" in crypto_skill
+    assert "Do not manually retype large RSA constants" in crypto_skill
+    assert "Protocol crypto / source-heavy services" in crypto_skill
+    assert "Shamir/Feldman/committee protocols" in crypto_skill
+
+
+def test_pwn_skill_uses_authorized_challenge_wording() -> None:
+    pwn_skill = Path("src/ai_ctfer/prompts/skills/pwn.md").read_text()
+
+    assert "authorized CTF native-binary puzzle" in pwn_skill
+    assert "supplied challenge binary and endpoint" in pwn_skill
+    assert "Do not create local test values that match real flag patterns" in pwn_skill
+
+
+def test_prompt_includes_language_instruction() -> None:
+    messages = PromptBuilder().build_planning_messages(
+        challenge=Challenge(name="unit", category=Category.CRYPTO),
+        file_tree=".",
+        history=[],
+        last_observation="尚未运行任何命令。",
+        remaining_planning_steps=1,
+        language="zh",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "所有自然语言内容必须使用简体中文" in combined
+    assert "set_plan" in combined
+
+
+def test_prompt_includes_notebook() -> None:
+    messages = PromptBuilder().build_messages(
+        challenge=Challenge(name="unit", category=Category.WEB),
+        file_tree=".",
+        history=[],
+        last_observation="No commands yet.",
+        remaining_steps=1,
+        notebook="previous attempt: /old returned 404",
+        language="en",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "previous attempt: /old returned 404" in combined
+    assert "Current targets in challenge.yml/description are more authoritative" in combined
+
+
+def test_prompt_includes_active_plan() -> None:
+    plan = PlanResult(
+        summary="Need automate protocol",
+        chosen_strategy="write solve.py",
+        steps=["create helper", "connect to service"],
+        alternatives=[],
+    )
+    messages = PromptBuilder().build_messages(
+        challenge=Challenge(name="unit", category=Category.CRYPTO),
+        file_tree=".",
+        history=[],
+        last_observation="No commands yet.",
+        remaining_steps=1,
+        active_plan=plan,
+        language="en",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "Need automate protocol" in combined
+    assert "write solve.py" in combined
+    assert "The active plan is the anchor" in combined
+
+
+def test_prompt_adds_live_protocol_guidance() -> None:
+    messages = PromptBuilder().build_messages(
+        challenge=Challenge(name="unit", category=Category.CRYPTO),
+        file_tree=".",
+        history=[],
+        last_observation="What do you do?\nMSGFROM saloon sheriff COMMITMENTS abc q g c users\nMSGFROM @ sheriff SHARE abc 1 v",
+        remaining_steps=1,
+        language="en",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "A live protocol prompt/transcript is available" in combined
+    assert "Commitments/share were observed" in combined
+
+
+def test_repair_prompt_truncates_large_invalid_response() -> None:
+    large = "<think>" + ("reasoning " * 1000) + "</think>\n" + '{"action":"run_command","command":"printf ok","rationale":"ok"}'
+
+    messages = build_repair_messages(large, "bad json", language="en")
+    user = messages[1]["content"]
+
+    assert "Malformed response excerpt:" in user
+    assert len(user) < 4500
+    assert '{"action":"run_command"' in user
+
+
+def test_prompt_truncates_long_history_commands() -> None:
+    messages = PromptBuilder().build_messages(
+        challenge=Challenge(name="unit", category=Category.CRYPTO),
+        file_tree=".",
+        history=[
+            {
+                "action": "run_command",
+                "command": "cat > /work/solve.py <<'PY'\n" + ("print('x')\n" * 300) + "PY\npython3 /work/solve.py",
+                "observation_excerpt": "ok",
+            }
+        ],
+        last_observation="ok",
+        remaining_steps=1,
+        language="en",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "long command omitted from prompt" in combined
+    assert len(combined) < 25000
+
+
+def test_candidate_validation_prompt_truncates_long_commands() -> None:
+    long_command = "cat > /work/solve.py <<'PY'\n" + ("print('x')\n" * 300) + "PY\npython3 /work/solve.py"
+    candidate = {
+        "value": "flag{checked}",
+        "source": "stdout",
+        "sources": ["stdout"],
+        "confidence": 90,
+        "status": "accepted",
+        "command": long_command,
+        "context": "flag{checked}",
+        "reasons": ["sole command output"],
+    }
+    messages = build_candidate_validation_messages(
+        challenge=Challenge(name="unit", category=Category.CRYPTO),
+        candidate=candidate,
+        candidates=[candidate],
+        history=[
+            {
+                "action": "run_command",
+                "command": long_command,
+                "observation_excerpt": "flag{checked}",
+            }
+        ],
+        last_observation="flag{checked}",
+        language="en",
+    )
+
+    combined = "\n".join(message["content"] for message in messages)
+    assert "long command omitted from prompt" in combined
+    assert "command_truncated_for_prompt" in combined
+    assert len(combined) < 20000
+
+
+@pytest.mark.parametrize("planning", [False, True])
+def test_prompt_publishes_tool_catalog_and_action_protocol(planning: bool) -> None:
+    builder = PromptBuilder()
+    tool_specs = [
+        {
+            "name": "read_file",
+            "description": "Read workspace text",
+            "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+            "output_schema": {"type": "object"},
+            "read_only": True,
+        }
+    ]
+    kwargs = {
+        "challenge": Challenge(name="unit", category=Category.MISC),
+        "file_tree": ".",
+        "history": [],
+        "last_observation": "No tools yet.",
+        "tool_specs": tool_specs,
+    }
+    if planning:
+        messages = builder.build_planning_messages(**kwargs, remaining_planning_steps=1)
+    else:
+        messages = builder.build_messages(**kwargs, remaining_steps=1)
+    content = messages[1]["content"]
+    payload = json.loads(content[content.index("{"):])
+
+    assert payload["available_tools"] == tool_specs
+    assert '"action":"call_tool"' in payload["allowed_actions"]
+    assert '"action":"run_command"' in payload["allowed_actions"]
+    assert '"action":"set_plan"' in payload["allowed_actions"]
+    assert "host assigns call_id, run_id, and workspace_id" in payload["allowed_actions"]
+
+
+def test_prompt_truncates_tool_arguments_without_mutating_history() -> None:
+    content = "print('large script')\n" * 3000
+    history = [
+        {
+            "action": "call_tool",
+            "tool": "write_file",
+            "arguments": {"path": "solve.py", "content": content},
+            "artifact_ids": ["script-output"],
+        }
+    ]
+    messages = PromptBuilder().build_messages(
+        challenge=Challenge(name="unit", category=Category.MISC),
+        file_tree=".",
+        history=history,
+        last_observation="File saved.",
+        remaining_steps=1,
+    )
+    user_content = messages[1]["content"]
+    payload = json.loads(user_content[user_content.index("{"):])
+    entry = payload["recent_history"][0]
+
+    assert entry["arguments"]["path"] == "solve.py"
+    assert len(entry["arguments"]["content"]) < 700
+    assert "full arguments are in tools.jsonl" in entry["arguments"]["content"]
+    assert entry["arguments_truncated_for_prompt"] is True
+    assert entry["artifact_ids"] == ["script-output"]
+    assert history[0]["arguments"]["content"] == content
+    assert "arguments_truncated_for_prompt" not in history[0]
+
+
+def test_compact_history_truncates_nested_tool_arguments() -> None:
+    history = [
+        {
+            "action": "call_tool",
+            "tool": "custom_tool",
+            "arguments": {"items": [{"content": "x" * 2000}, {"count": 3}]},
+        }
+    ]
+
+    compacted = compact_history(history)
+
+    assert len(compacted[0]["arguments"]["items"][0]["content"]) < 700
+    assert compacted[0]["arguments"]["items"][1] == {"count": 3}
+    assert history[0]["arguments"]["items"][0]["content"] == "x" * 2000
+
+
+@pytest.mark.parametrize("planning", [False, True])
+def test_structured_prompt_loads_only_catalog_and_active_skills(planning: bool) -> None:
+    kwargs = {
+        "challenge": Challenge(name="rsa", category=Category.CRYPTO),
+        "file_tree": ".", "history": [], "last_observation": "Ready",
+        "notebook": "legacy notebook is not factual memory",
+        "structured_context": {
+            "key_facts": [{"text": "early recovered modulus", "status": "reported"}],
+            "active_skills": [{"id": "crypto-triage", "body": "loaded skill content"}],
+        },
+        "skill_catalog": [{"id": "rsa", "description": "RSA inspection"}],
+    }
+    builder = PromptBuilder()
+    messages = builder.build_planning_messages(**kwargs, remaining_planning_steps=1) if planning else builder.build_messages(**kwargs, remaining_steps=1)
+    system = messages[0]["content"]
+    content = messages[1]["content"]
+    payload = json.loads(content[content.index("{"):])
+    assert "Shamir/Feldman/committee protocols" not in system
+    assert "rsa_factordb" not in system
+    assert "legacy notebook is not factual memory" not in content
+    assert payload["notebook"] == ""
+    assert payload["structured_context"]["key_facts"][0]["text"] == "early recovered modulus"
+    assert payload["structured_context"]["active_skills"][0]["body"] == "loaded skill content"
+    assert payload["skill_catalog"][0]["description"] == "RSA inspection"
+    assert "load_skill" in payload["notebook_policy"]

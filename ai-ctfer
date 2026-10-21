@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run the project environment without activating it or changing the caller's cwd.
+set -euo pipefail
+
+launcher_path=${BASH_SOURCE[0]}
+while [[ -L "$launcher_path" ]]; do
+    launcher_dir=$(cd -P -- "$(dirname -- "$launcher_path")" && pwd)
+    launcher_path=$(readlink -- "$launcher_path")
+    [[ "$launcher_path" = /* ]] || launcher_path="$launcher_dir/$launcher_path"
+done
+project_dir=$(cd -P -- "$(dirname -- "$launcher_path")" && pwd)
+project_python="$project_dir/.venv/bin/python"
+
+if [[ ! -x "$project_python" ]]; then
+    printf 'Project Python environment is missing: %s\n' "$project_python" >&2
+    printf 'Install once with: bash %q\n' "$project_dir/scripts/install_cli.sh" >&2
+    exit 1
+fi
+
+exec "$project_python" -m ai_ctfer "$@"

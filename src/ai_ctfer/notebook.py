@@ -9,13 +9,17 @@ from typing import Any
 from .config import Language
 from .environment import extract_targets_from_challenge, normalize_target
 from .executor import CommandResult
+from .memory import MemoryItem
 from .schema import Challenge
+from .tool_protocol import ToolResult
 
 
 NOTEBOOK_FILENAME = "ai-ctfer-notes.md"
 TARGET_MARKER_PREFIX = "<!-- ai-ctfer-current-targets:"
 TARGET_MARKER_SUFFIX = "-->"
 MAX_NOTEBOOK_PROMPT_CHARS = 8000
+MEMORY_START_MARKER = "<!-- ai-ctfer-structured-memory:start -->"
+MEMORY_END_MARKER = "<!-- ai-ctfer-structured-memory:end -->"
 
 
 @dataclass
@@ -39,22 +43,19 @@ class Notebook:
         content = self.path.read_text(encoding="utf-8")
         old_targets = read_target_marker(content)
         updated = content
-        if old_targets and current_targets and set(old_targets) != set(current_targets):
-            replacement = current_targets[0]
-            for old_target in old_targets:
-                if old_target not in current_targets:
-                    updated = updated.replace(old_target, replacement)
+        if old_targets and set(old_targets) != set(current_targets):
             updated = (
                 updated.rstrip()
                 + "\n\n"
                 + self._line(
                     en=(
-                        "Target sync: replaced previous target value(s) "
-                        f"with current challenge target(s) {', '.join(current_targets)}."
+                        f"Target change: previous targets {', '.join(old_targets)}; "
+                        f"current targets {', '.join(current_targets) or '(none)'}. "
+                        "Historical evidence retains its original targets and must be revalidated."
                     ),
                     zh=(
-                        "地址同步：已将旧目标值更新为当前题面目标 "
-                        f"{', '.join(current_targets)}。"
+                        f"目标地址变更：旧目标 {', '.join(old_targets)}；当前目标 "
+                        f"{', '.join(current_targets) or '（无）'}。历史证据保留原地址，必须重新验证。"
                     ),
                 )
                 + "\n"
@@ -123,6 +124,34 @@ class Notebook:
             + "\n"
         )
 
+    def sync_memory(self, items: list[MemoryItem | dict[str, Any]]) -> None:
+        """Refresh a human-readable view; graph state owns structured memory."""
+        values = [MemoryItem.model_validate(item) for item in items]
+        lines = [MEMORY_START_MARKER, "## Structured memory / 结构化记忆", "",
+                 "Checkpoint memory is authoritative; this section is an exported view.", ""]
+        for item in values:
+            lines.extend([
+                f"### {item.id} — {item.kind} / {item.status}",
+                f"- Run: `{item.run_id}`; environment: `{item.environment_id}`; origin: {item.origin}",
+                f"- Text: {item.text}",
+            ])
+            if item.stale_reason:
+                lines.append(f"- Revalidation required: {item.stale_reason}")
+            if item.evidence:
+                lines.append("- Evidence: " + json.dumps([ref.model_dump(exclude_none=True) for ref in item.evidence], ensure_ascii=False))
+            if item.revisions:
+                lines.append("- Earlier revisions: " + json.dumps([revision.model_dump() for revision in item.revisions], ensure_ascii=False))
+            lines.append("")
+        lines.append(MEMORY_END_MARKER)
+        block = "\n".join(lines)
+        content = self.path.read_text(encoding="utf-8") if self.path.exists() else self._initial_content(extract_targets_from_challenge(self.challenge))
+        start, end = content.find(MEMORY_START_MARKER), content.find(MEMORY_END_MARKER)
+        if start >= 0 and end >= start:
+            content = content[:start] + block + content[end + len(MEMORY_END_MARKER):]
+        else:
+            content = content.rstrip() + "\n\n" + block + "\n"
+        self.path.write_text(content, encoding="utf-8")
+
     def record_command(
         self,
         *,
@@ -158,6 +187,15 @@ class Notebook:
         if excerpt:
             lines.extend(["", "```text", excerpt, "```"])
         self.append("\n".join(lines) + "\n")
+
+    def record_tool(self, *, phase: str, step: int, tool: str, rationale: str, result: ToolResult) -> None:
+        self.append(
+            f"\n### {phase} tool {step}: {tool}\n"
+            + self._line(en=f"- Intent: {rationale}", zh=f"- 意图：{rationale}")
+            + f"\n- Call: `{result.call_id}`\n- Status: {result.status}\n"
+            + "- Artifacts: " + ", ".join(artifact.artifact_id for artifact in result.artifacts)
+            + "\n\n```text\n" + result.observation()[:1200] + "\n```\n"
+        )
 
     def record_submit(self, *, step: int, flag: str, rationale: str) -> None:
         self.append(

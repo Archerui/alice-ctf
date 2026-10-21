@@ -41,12 +41,15 @@ class PromptBuilder:
         flag_candidates: list[dict[str, Any]] | None = None,
         notebook: str = "",
         language: Language = "en",
+        tool_specs: list[dict[str, Any]] | None = None,
+        structured_context: dict[str, Any] | None = None,
+        skill_catalog: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, str]]:
+        structured = structured_context is not None or skill_catalog is not None
         system = "\n\n".join(
             [
                 read_prompt("system.md"),
-                read_skill("general.md"),
-                read_skill(skill_for_category(challenge.category)),
+                *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
                 language_instruction(language),
             ]
         )
@@ -58,13 +61,17 @@ class PromptBuilder:
             "recent_history": compact_history(history[-self.recent_history_items :]),
             "last_observation": last_observation,
             "state_guidance": state_guidance(last_observation, language),
-            "notebook": notebook,
-            "notebook_policy": notebook_policy(language),
+            "notebook": "" if structured else notebook,
+            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
             "flag_candidates": compact_candidates(flag_candidates or []),
             "flag_submission_policy": flag_submission_policy(language),
             "remaining_steps": remaining_steps,
+            "available_tools": tool_specs or [],
             "allowed_actions": action_schema_hint(),
         }
+        if structured:
+            user["structured_context"] = structured_context or {}
+            user["skill_catalog"] = skill_catalog or []
         return [
             {"role": "system", "content": system},
             {
@@ -85,12 +92,15 @@ class PromptBuilder:
         flag_candidates: list[dict[str, Any]] | None = None,
         notebook: str = "",
         language: Language = "en",
+        tool_specs: list[dict[str, Any]] | None = None,
+        structured_context: dict[str, Any] | None = None,
+        skill_catalog: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, str]]:
+        structured = structured_context is not None or skill_catalog is not None
         system = "\n\n".join(
             [
                 read_prompt("system.md"),
-                read_skill("general.md"),
-                read_skill(skill_for_category(challenge.category)),
+                *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
                 language_instruction(language),
                 planning_mode_instruction(language),
             ]
@@ -101,14 +111,18 @@ class PromptBuilder:
             "planning_history": compact_history(history[-self.recent_history_items :]),
             "last_observation": last_observation,
             "state_guidance": state_guidance(last_observation, language),
-            "notebook": notebook,
-            "notebook_policy": notebook_policy(language),
+            "notebook": "" if structured else notebook,
+            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
             "flag_candidates": compact_candidates(flag_candidates or []),
             "flag_submission_policy": flag_submission_policy(language),
             "remaining_planning_steps": remaining_planning_steps,
+            "available_tools": tool_specs or [],
             "allowed_actions": planning_action_schema_hint(),
             "planning_goal": planning_goal(language),
         }
+        if structured:
+            user["structured_context"] = structured_context or {}
+            user["skill_catalog"] = skill_catalog or []
         return [
             {"role": "system", "content": system},
             {
@@ -275,8 +289,28 @@ def compact_history(history: list[dict[str, Any]], max_command_chars: int = 500)
         if isinstance(command, str) and len(command) > max_command_chars:
             copy["command"] = compact_command(command, max_command_chars)
             copy["command_truncated_for_prompt"] = True
+        arguments = copy.get("arguments")
+        if copy.get("action") == "call_tool" and isinstance(arguments, dict):
+            compacted_arguments = compact_tool_arguments(arguments, max_command_chars)
+            if compacted_arguments != arguments:
+                copy["arguments"] = compacted_arguments
+                copy["arguments_truncated_for_prompt"] = True
         compacted.append(copy)
     return compacted
+
+
+def compact_tool_arguments(value: Any, max_chars: int = 500) -> Any:
+    """Keep tool history useful without reinserting complete scripts each turn."""
+    if isinstance(value, str) and len(value) > max_chars:
+        return (
+            value[:max_chars].rstrip()
+            + "\n...[tool argument omitted from prompt; full arguments are in tools.jsonl]..."
+        )
+    if isinstance(value, dict):
+        return {key: compact_tool_arguments(item, max_chars) for key, item in value.items()}
+    if isinstance(value, list):
+        return [compact_tool_arguments(item, max_chars) for item in value]
+    return value
 
 
 def plan_prompt_dict(plan: Any | None) -> dict[str, Any] | None:
@@ -374,6 +408,30 @@ def flag_submission_policy(language: Language) -> str:
         "command whose sole final output is the flag. If a decrypt script only "
         "prints a flag-looking candidate, run a verification command first; if "
         "evidence is missing, keep investigating instead of submitting."
+    )
+
+
+def structured_memory_policy(language: Language) -> str:
+    if language == "zh":
+        return (
+            "结构化记忆包含原始来源、假设和失败记录。observed 仅表示工具返回过这些内容，"
+            "reported/inferred 是模型解释，不等于已验证。stale 记录保留旧环境地址，必须重新验证。"
+            "read_artifact 只能读取当前运行产物；旧 source_run_id 的证据需要当前运行重新验证，"
+            "原始内容仍可由用户在源运行目录查看。"
+            "用 record_memory 保存关键结论和证据 ID，用 revise_memory 记录否定或修订，不要丢弃失败历史。"
+            "skill_catalog 只有简介；用 search_skills/load_skill 按需加载正文，再按当前子问题检索 search_cases/read_case。"
+            "案例仅供方法参考，历史 flag、端点和参数都不能直接作为当前题答案。"
+        )
+    return (
+        "Structured memory preserves evidence sources, hypotheses and failed attempts. "
+        "observed only means a tool returned the text; reported/inferred are model interpretations, not verification. "
+        "Stale entries retain historical targets and require revalidation. "
+        "read_artifact reads current-run artifacts only; imported source_run_id evidence requires fresh checks "
+        "in this run, while humans can inspect the original source run directory. Use record_memory for key conclusions "
+        "with evidence IDs and revise_memory for revisions/rejections without erasing failed attempts. "
+        "skill_catalog contains descriptions only; use search_skills/load_skill for relevant full instructions "
+        "and search_cases/read_case for the current subproblem. Historical flags, endpoints and parameters "
+        "are method references, never current answers."
     )
 
 

@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 from pydantic import ValidationError
 
 from .actions import (
+    CallToolAction,
     FinishAction,
     RunCommandAction,
     SetPlanAction,
     SubmitFlagAction,
     parse_action,
-    planning_action_schema_hint,
 )
+from .artifact_store import ArtifactStore
 from .candidates import (
     FINAL_ACCEPT_CONFIDENCE,
     FlagCandidate,
@@ -24,12 +27,14 @@ from .candidates import (
 from .config import Language
 from .environment import detect_environment_issue
 from .executor import DockerExecutor
-from .files import copy_challenge_files, render_file_tree, restore_previous_work_files
 from .flag import matches_flag
 from .i18n import plan_markdown, t
 from .llm import LLMClient
 from .logger import RunLogger
-from .notebook import Notebook
+from .knowledge import KnowledgeStore
+from .knowledge_tools import register_knowledge_tools
+from .model_interface import is_retryable_model_error
+from .notebook import NOTEBOOK_FILENAME, Notebook
 from .prompt import (
     PromptBuilder,
     build_candidate_adjudication_messages,
@@ -37,6 +42,9 @@ from .prompt import (
     build_repair_messages,
 )
 from .schema import Challenge
+from .state import RunState
+from .tools import ToolRegistry
+from .task_context import memory_manager
 from .validation import CandidateValidationResult, parse_candidate_validation
 
 DEFAULT_PLANNING_STEPS = 50
@@ -89,24 +97,51 @@ class AgentLoop:
         on_plan: Callable[[PlanResult], None] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         language: Language = "en",
+        resume: bool = False,
+        source_schema_path: Path | None = None,
     ) -> None:
+        if resume and logger is None:
+            raise ValueError("resume requires a RunLogger for an existing run")
+        self.resume = resume
+        self.source_schema_path = source_schema_path
         self.challenge = challenge
         self.challenge_dir = challenge_dir.resolve()
         self.llm = llm
         self.executor = executor
         self.logger = logger or RunLogger.create(self.challenge_dir)
+        run_id = uuid4().hex
+        self.state = RunState(
+            run_id=run_id,
+            workspace_id=f"{run_id}:work",
+            challenge=self.challenge.as_prompt_dict(),
+        )
+        self.artifact_store = ArtifactStore(self.logger.run_dir)
+        self.tools = ToolRegistry(
+            executor=self.executor,
+            work_dir=self.logger.work_dir,
+            artifact_store=self.artifact_store,
+            remote=self.challenge.remote,
+            timeout_sec=self.challenge.limits.command_timeout_sec,
+            max_output_chars=self.challenge.limits.max_output_chars,
+        )
+        self.knowledge = KnowledgeStore(self.logger.run_dir / "knowledge.sqlite")
+        register_knowledge_tools(
+            self.tools, self.knowledge, lambda: memory_manager(self), lambda: self.state.step,
+        )
         self.prompt_builder = PromptBuilder()
         self.candidates = FlagCandidateStore(self.challenge.flag_regex, category=self.challenge.category)
         self.planning_steps = planning_steps
         self.on_plan = on_plan
         self.on_event = on_event
         self.language = language
-        self.command_counts: dict[str, int] = {}
+        self.command_counts = self.state.command_counts
         self.repeated_command_skips = 0
         self.passive_inspection_streak = 0
         self.live_protocol_seen = False
         self.validated_candidate_revisions: set[tuple[str, int]] = set()
-        self.notebook = Notebook.load(self.challenge_dir, self.challenge, self.language)
+        # Opening a resumable run must not rewrite shared notes before its
+        # environment has been validated and its run lock acquired.
+        self.notebook = Notebook(self.challenge_dir / NOTEBOOK_FILENAME, self.challenge, self.language)
         self.environment_issue_reason: str | None = None
         self.current_plan: PlanResult | None = None
 
@@ -115,655 +150,53 @@ class AgentLoop:
             self.on_event(event, payload)
 
     def run(self) -> SolveResult:
-        self.notebook.start_run(self.logger.run_dir.name)
-        copy_challenge_files(self.challenge_dir, self.logger.work_dir)
-        restored_files = restore_previous_work_files(
-            self.challenge_dir,
-            self.logger.run_dir,
-            self.logger.work_dir,
+        """Execute or resume the durable graph; snapshots are inspection copies."""
+        from .graph_runtime import GraphRuntime
+
+        return GraphRuntime(self).run()
+
+    def _hydrate_state(self, payload: dict[str, Any]) -> None:
+        self.state = RunState.model_validate(payload)
+        self.current_plan = PlanResult(**self.state.plan) if self.state.plan else None
+        self.candidates.restore(self.state.candidates)
+        self.command_counts = self.state.command_counts
+        self.repeated_command_skips = self.state.repeated_command_skips
+        self.passive_inspection_streak = self.state.passive_inspection_streak
+        self.live_protocol_seen = self.state.live_protocol_seen
+        self.validated_candidate_revisions = set(self.state.validated_candidate_revisions)
+        self.environment_issue_reason = self.state.environment_issue_reason
+
+    def _save_state(self) -> None:
+        self.state.plan = asdict(self.current_plan) if self.current_plan else None
+        self.state.candidates = self.candidates.snapshot()
+        self.state.repeated_command_skips = self.repeated_command_skips
+        self.state.passive_inspection_streak = self.passive_inspection_streak
+        self.state.live_protocol_seen = self.live_protocol_seen
+        self.state.validated_candidate_revisions = sorted(self.validated_candidate_revisions)
+        self.state.environment_issue_reason = self.environment_issue_reason
+        self.state.save(self.logger.state_path)
+
+    def _tool_references(self) -> str:
+        result = self.state.last_tool_result
+        if result is None or not result.artifacts:
+            return ""
+        return "\nArtifacts (use read_artifact for full output): " + json.dumps(
+            [artifact.model_dump(mode="json") for artifact in result.artifacts], ensure_ascii=False
         )
-        self._emit("run_started", run_dir=self.logger.run_dir, work_dir=self.logger.work_dir)
-        self.logger.log(
-            "run_started",
-            challenge=self.challenge.as_prompt_dict(),
-            source_dir=self.challenge_dir,
-            work_dir=self.logger.work_dir,
-            restored_files=[path.relative_to(self.logger.work_dir) for path in restored_files],
-        )
 
-        history: list[dict[str, Any]] = []
-        last_observation = _message(
-            self.language,
-            en="No commands have been run yet.",
-            zh="尚未运行任何命令。",
-        )
-        if restored_files:
-            names = ", ".join(str(path.relative_to(self.logger.work_dir)) for path in restored_files)
-            last_observation += "\n" + _message(
-                self.language,
-                en=f"Restored previous work-in-progress file(s): {names}. Inspect or run them before rebuilding from scratch.",
-                zh=f"已恢复上次运行的半成品文件：{names}。重新从零开始前，请先检查或运行它们。",
-            )
-        planning_result, last_observation = self._run_planning_phase(
-            history=history,
-            last_observation=last_observation,
-        )
-        if self.environment_issue_reason:
-            return self._environment_issue(self.environment_issue_reason)
-        if planning_result:
-            self.current_plan = planning_result
-            self.logger.write_plan(planning_result.to_markdown(self.language))
-            self.logger.log("plan_set", plan=planning_result)
-            self.notebook.record_plan(planning_result)
-            if self.on_plan:
-                self.on_plan(planning_result)
-            history.append(
-                {
-                    "phase": "planning",
-                    "action": "set_plan",
-                    "summary": planning_result.summary,
-                    "chosen_strategy": planning_result.chosen_strategy,
-                    "steps": planning_result.steps,
-                    "alternatives": planning_result.alternatives,
-                }
-            )
-
-        if accepted := self.candidates.accepted_candidate():
-            return self._candidate_success(
-                accepted,
-                _message(
-                    self.language,
-                    en="Accepted high-confidence flag candidate during planning.",
-                    zh="规划阶段已接受高置信度 flag 候选。",
-                ),
-            )
-
-        for step in range(1, self.challenge.limits.max_steps + 1):
-            remaining_steps = self.challenge.limits.max_steps - step + 1
-            self._emit("llm_wait", phase="solve", step=step, remaining_steps=remaining_steps)
-            messages = self.prompt_builder.build_messages(
-                challenge=self.challenge,
-                file_tree=render_file_tree(self.logger.work_dir),
-                history=history,
-                last_observation=last_observation,
-                remaining_steps=remaining_steps,
-                active_plan=self.current_plan,
-                flag_candidates=self.candidates.prompt_items(),
-                notebook=self.notebook.prompt_text(),
-                language=self.language,
-            )
-            response = self.llm.complete(
-                messages,
-                model=self.challenge.model.api_model,
-                temperature=self.challenge.model.temperature,
-                reasoning_effort=self.challenge.model.reasoning_effort,
-            )
-            self.logger.log("llm_response", step=step, response=response)
-
-            try:
-                action = parse_action(response)
-            except (ValueError, ValidationError) as exc:
-                repaired = self._repair_action(response, str(exc))
-                if repaired is None:
-                    reason = _message(
-                        self.language,
-                        en=f"Could not parse model action at step {step}: {exc}",
-                        zh=f"第 {step} 步无法解析模型 action：{exc}",
-                    )
-                    self.logger.log("parse_failed", step=step, reason=reason)
-                    self.logger.write_summary("error", reason, language=self.language)
-                    self.notebook.record_finish("error", reason)
-                    return SolveResult("error", self.logger.run_dir, reason=reason)
-                action = repaired
-            else:
-                action = self._repair_language_if_needed(response, action)
-                if action is None:
-                    reason = _message(
-                        self.language,
-                        en=f"Model action at step {step} did not satisfy the configured language.",
-                        zh=f"第 {step} 步的模型 action 不符合当前语言设置。",
-                    )
-                    self.logger.log("language_validation_failed", step=step, reason=reason)
-                    self.logger.write_summary("error", reason, language=self.language)
-                    self.notebook.record_finish("error", reason)
-                    return SolveResult("error", self.logger.run_dir, reason=reason)
-
-            if isinstance(action, RunCommandAction):
-                if repeated := self._repeated_command_observation(action.command):
-                    self.repeated_command_skips += 1
-                    last_observation = repeated
-                    history.append(
-                        {
-                            "step": step,
-                            "action": "run_command_skipped",
-                            "command": action.command,
-                            "reason": "repeated_command",
-                            "rationale": action.rationale,
-                        }
-                    )
-                    self.logger.log(
-                        "command_skipped",
-                        step=step,
-                        action=action.model_dump(),
-                        reason="repeated_command",
-                    )
-                    self._emit("command_skipped", phase="solve", step=step)
-                    continue
-                if passive_limit := self._passive_inspection_limit_observation(action.command):
-                    last_observation = passive_limit
-                    history.append(
-                        {
-                            "step": step,
-                            "action": "run_command_skipped",
-                            "command": action.command,
-                            "reason": "passive_inspection_streak",
-                            "rationale": action.rationale,
-                        }
-                    )
-                    self.logger.log(
-                        "command_skipped",
-                        step=step,
-                        action=action.model_dump(),
-                        reason="passive_inspection_streak",
-                    )
-                    self._emit("command_skipped", phase="solve", step=step)
-                    continue
-                self._record_command(action.command)
-                self._emit(
-                    "command_start",
-                    phase="solve",
-                    step=step,
-                    command=action.command,
-                    rationale=action.rationale,
-                    timeout_sec=self.challenge.limits.command_timeout_sec,
-                )
-                result = self.executor.run(
-                    action.command,
-                    self.logger.work_dir,
-                    self.challenge.remote,
-                    self.challenge.limits.command_timeout_sec,
-                    self.challenge.limits.max_output_chars,
-                )
-                observation = result.observation()
-                last_observation = observation
-                environment_issue = self._detect_environment_issue(result)
-                candidates = self._collect_command_candidates(
-                    step=step,
-                    command=action.command,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                )
-                history.append(
-                    {
-                        "step": step,
-                        "action": "run_command",
-                        "command": action.command,
-                        "exit_code": result.exit_code,
-                        "timed_out": result.timed_out,
-                        "rationale": action.rationale,
-                        "candidate_count": len(candidates),
-                        "observation_excerpt": _observation_excerpt(observation),
-                    }
-                )
-                self.logger.log(
-                    "command_result",
-                    step=step,
-                    action=action.model_dump(),
-                    result=result,
-                    detected_flags=[candidate.value for candidate in candidates],
-                    flag_candidates=[candidate.prompt_dict() for candidate in candidates],
-                )
-                self._emit(
-                    "command_done",
-                    phase="solve",
-                    step=step,
-                    command=action.command,
-                    exit_code=result.exit_code,
-                    timed_out=result.timed_out,
-                    duration_sec=result.duration_sec,
-                    candidate_count=len(candidates),
-                )
-                self.notebook.record_command(
-                    phase="solve",
-                    step=step,
-                    command=action.command,
-                    rationale=action.rationale,
-                    result=result,
-                    candidate_values=[candidate.value for candidate in candidates],
-                    environment_issue=environment_issue,
-                )
-                self._record_observation_kind(observation)
-                self._record_command_kind(action.command)
-                if environment_issue:
-                    return self._environment_issue(environment_issue)
-                if candidates:
-                    last_observation += "\n\n" + t(self.language, "flag_candidates") + "\n" + self._candidate_summary()
-                if accepted := self.candidates.accepted_candidate():
-                    return self._candidate_success(
-                        accepted,
-                        _message(
-                            self.language,
-                            en=f"Accepted high-confidence flag candidate after command at step {step}.",
-                            zh=f"第 {step} 步命令后已接受高置信度 flag 候选。",
-                        ),
-                    )
-                if validated := self._try_validate_candidates(
-                    candidates=candidates,
-                    history=history,
-                    last_observation=last_observation,
-                ):
-                    return self._candidate_success(
-                        validated,
-                        _message(
-                            self.language,
-                            en=f"Validator accepted flag candidate after command at step {step}.",
-                            zh=f"第 {step} 步命令后，候选校验 agent 已接受该 flag。",
-                        ),
-                    )
-                continue
-
-            if isinstance(action, SubmitFlagAction):
-                self._emit("flag_submitted", phase="solve", step=step, flag=action.flag)
-                self.logger.log("flag_submitted", step=step, action=action.model_dump())
-                candidate = self.candidates.add(
-                    action.flag,
-                    source="submit_flag",
-                    step=step,
-                    context=action.rationale,
-                )
-                self.notebook.record_submit(step=step, flag=action.flag, rationale=action.rationale)
-                if candidate and candidate.changed_in_last_update:
-                    self.logger.log_candidate(candidate)
-                    self.logger.log(
-                        "flag_candidate",
-                        step=step,
-                        candidate=candidate,
-                    )
-                if candidate:
-                    validation_history = history + [
-                        {
-                            "step": step,
-                            "action": "submit_flag",
-                            "candidate": candidate.prompt_dict(),
-                            "rationale": action.rationale,
-                        }
-                    ]
-                    if validated := self._try_validate_candidates(
-                        candidates=[candidate],
-                        history=validation_history,
-                        last_observation=last_observation,
-                        allow_submit_only=True,
-                    ):
-                        return self._candidate_success(
-                            validated,
-                            _message(
-                                self.language,
-                                en=f"Validator accepted model-submitted flag candidate at step {step}.",
-                                zh=f"第 {step} 步，候选校验 agent 已接受模型提交的 flag。",
-                            ),
-                        )
-                if candidate and candidate.status == "accepted" and candidate_is_finalizable(candidate):
-                    return self._candidate_success(
-                        candidate,
-                        _message(
-                            self.language,
-                            en=f"Accepted model-submitted flag candidate at step {step}.",
-                            zh=f"第 {step} 步已接受模型提交的 flag 候选。",
-                        ),
-                    )
-                last_observation = (
-                    _message(
-                        self.language,
-                        en=(
-                            "The submitted flag has been recorded as a candidate, but it is "
-                            "not accepted from model submission alone. Provide independent "
-                            "evidence: target output, a verification script, re-encryption "
-                            "check, oracle acceptance, or a sole final command output."
-                        ),
-                        zh=(
-                            "提交的 flag 已记录为候选，但不能仅凭模型提交就接受。"
-                            "请继续提供独立证据：目标输出、验证脚本、重新加密校验、"
-                            "oracle 接受结果，或单独的最终命令输出。"
-                        ),
-                    )
-                )
-                history.append(
-                    {
-                        "step": step,
-                        "action": "submit_flag",
-                        "accepted": False,
-                        "candidate": candidate.prompt_dict() if candidate else None,
-                        "rationale": action.rationale,
-                    }
-                )
-                continue
-
-            if isinstance(action, SetPlanAction):
-                plan = plan_from_action(action)
-                self.current_plan = plan
-                self.logger.write_plan(plan.to_markdown(self.language))
-                self.logger.log("plan_updated_during_solve", step=step, plan=plan)
-                last_observation = (
-                    _message(
-                        self.language,
-                        en=(
-                            "Plan was updated during solve. Continue by executing the "
-                            "highest-priority concrete step."
-                        ),
-                        zh="解题过程中计划已更新。继续执行优先级最高的具体步骤。",
-                    )
-                )
-                history.append(
-                    {
-                        "step": step,
-                        "action": "set_plan",
-                        "summary": plan.summary,
-                        "chosen_strategy": plan.chosen_strategy,
-                    }
-                )
-                continue
-
-            if isinstance(action, FinishAction):
-                if resolution := self._try_resolve_candidates(
-                    history=history,
-                    last_observation=last_observation,
-                    reason=_message(
-                        self.language,
-                        en=f"Model tried to finish with candidates available at step {step}.",
-                        zh=f"第 {step} 步模型尝试结束，但当前仍有候选 flag 可判定。",
-                    ),
-                ):
-                    return resolution
-                reason = action.rationale or action.status
-                self.logger.log("finished", step=step, action=action.model_dump())
-                self.logger.write_summary(action.status, reason, language=self.language)
-                self.notebook.record_finish(action.status, reason)
-                return SolveResult(action.status, self.logger.run_dir, reason=reason)
-
-        if resolution := self._try_resolve_candidates(
-            history=history,
-            last_observation=last_observation,
-            reason=_message(
-                self.language,
-                en="Reached max steps with unresolved flag candidates.",
-                zh="达到最大步数时仍有未确认的 flag 候选。",
-            ),
+    @staticmethod
+    def _legacy_command_action(action: Any) -> Any:
+        # Valid command calls retain the existing candidate/anti-loop policies.
+        # Invalid arguments go through the registry to get a structured error.
+        if (
+            isinstance(action, CallToolAction)
+            and action.tool == "run_command"
+            and set(action.arguments) == {"command"}
+            and isinstance(action.arguments["command"], str)
+            and action.arguments["command"]
         ):
-            return resolution
-        reason = _message(
-            self.language,
-            en=f"Reached max_steps={self.challenge.limits.max_steps} without a flag.",
-            zh=f"达到 max_steps={self.challenge.limits.max_steps} 后仍未找到 flag。",
-        )
-        self.logger.log("max_steps_reached", reason=reason)
-        self.logger.write_summary("max_steps", reason, language=self.language)
-        self.notebook.record_finish("max_steps", reason)
-        return SolveResult("max_steps", self.logger.run_dir, reason=reason)
-
-    def _run_planning_phase(
-        self,
-        *,
-        history: list[dict[str, Any]],
-        last_observation: str,
-    ) -> tuple[PlanResult | None, str]:
-        if self.planning_steps <= 0:
-            return None, last_observation
-
-        planning_history: list[dict[str, Any]] = []
-        for planning_step in range(1, self.planning_steps + 1):
-            self._emit(
-                "llm_wait",
-                phase="planning",
-                step=planning_step,
-                remaining_steps=self.planning_steps - planning_step + 1,
-            )
-            messages = self.prompt_builder.build_planning_messages(
-                challenge=self.challenge,
-                file_tree=render_file_tree(self.logger.work_dir),
-                history=planning_history,
-                last_observation=last_observation,
-                remaining_planning_steps=self.planning_steps - planning_step + 1,
-                flag_candidates=self.candidates.prompt_items(),
-                notebook=self.notebook.prompt_text(),
-                language=self.language,
-            )
-            response = self.llm.complete(
-                messages,
-                model=self.challenge.model.api_model,
-                temperature=self.challenge.model.temperature,
-                reasoning_effort=self.challenge.model.reasoning_effort,
-            )
-            self.logger.log("planning_llm_response", planning_step=planning_step, response=response)
-            try:
-                action = parse_action(response)
-            except (ValueError, ValidationError) as exc:
-                repaired = self._repair_action(
-                    response,
-                    str(exc),
-                    schema_hint=planning_action_schema_hint(),
-                )
-                if repaired is None:
-                    self.logger.log(
-                        "planning_parse_failed",
-                        planning_step=planning_step,
-                        error=str(exc),
-                    )
-                    continue
-                action = repaired
-            else:
-                action = self._repair_language_if_needed(
-                    response,
-                    action,
-                    schema_hint=planning_action_schema_hint(),
-                )
-                if action is None:
-                    self.logger.log(
-                        "planning_language_validation_failed",
-                        planning_step=planning_step,
-                    )
-                    continue
-
-            if isinstance(action, RunCommandAction):
-                if repeated := self._repeated_command_observation(action.command):
-                    self.repeated_command_skips += 1
-                    last_observation = repeated
-                    record = {
-                        "phase": "planning",
-                        "planning_step": planning_step,
-                        "action": "run_command_skipped",
-                        "command": action.command,
-                        "reason": "repeated_command",
-                        "rationale": action.rationale,
-                    }
-                    planning_history.append(record)
-                    history.append(record)
-                    self.logger.log(
-                        "planning_command_skipped",
-                        planning_step=planning_step,
-                        action=action.model_dump(),
-                        reason="repeated_command",
-                    )
-                    self._emit("command_skipped", phase="planning", step=planning_step)
-                    if self.repeated_command_skips >= 3:
-                        return self._fallback_plan(
-                            planning_history,
-                            _message(
-                                self.language,
-                                en="Planning stopped early because the model repeated the same command.",
-                                zh="模型反复请求同一命令，规划阶段已提前收敛。",
-                            ),
-                        ), last_observation
-                    continue
-                if passive_limit := self._passive_inspection_limit_observation(action.command):
-                    last_observation = passive_limit
-                    record = {
-                        "phase": "planning",
-                        "planning_step": planning_step,
-                        "action": "run_command_skipped",
-                        "command": action.command,
-                        "reason": "passive_inspection_streak",
-                        "rationale": action.rationale,
-                    }
-                    planning_history.append(record)
-                    history.append(record)
-                    self.logger.log(
-                        "planning_command_skipped",
-                        planning_step=planning_step,
-                        action=action.model_dump(),
-                        reason="passive_inspection_streak",
-                    )
-                    self._emit("command_skipped", phase="planning", step=planning_step)
-                    continue
-                self._record_command(action.command)
-                self._emit(
-                    "command_start",
-                    phase="planning",
-                    step=planning_step,
-                    command=action.command,
-                    rationale=action.rationale,
-                    timeout_sec=self.challenge.limits.command_timeout_sec,
-                )
-                result = self.executor.run(
-                    action.command,
-                    self.logger.work_dir,
-                    self.challenge.remote,
-                    self.challenge.limits.command_timeout_sec,
-                    self.challenge.limits.max_output_chars,
-                )
-                last_observation = result.observation()
-                environment_issue = self._detect_environment_issue(result)
-                candidates = self._collect_command_candidates(
-                    step=-planning_step,
-                    command=action.command,
-                    stdout=result.stdout,
-                    stderr=result.stderr,
-                )
-                record = {
-                    "phase": "planning",
-                    "planning_step": planning_step,
-                    "action": "run_command",
-                    "command": action.command,
-                    "exit_code": result.exit_code,
-                    "timed_out": result.timed_out,
-                    "rationale": action.rationale,
-                    "candidate_count": len(candidates),
-                    "observation_excerpt": _observation_excerpt(last_observation),
-                }
-                planning_history.append(record)
-                history.append(record)
-                self.logger.log(
-                    "planning_command_result",
-                    planning_step=planning_step,
-                    action=action.model_dump(),
-                    result=result,
-                    detected_flags=[candidate.value for candidate in candidates],
-                    flag_candidates=[candidate.prompt_dict() for candidate in candidates],
-                )
-                self._emit(
-                    "command_done",
-                    phase="planning",
-                    step=planning_step,
-                    command=action.command,
-                    exit_code=result.exit_code,
-                    timed_out=result.timed_out,
-                    duration_sec=result.duration_sec,
-                    candidate_count=len(candidates),
-                )
-                self.notebook.record_command(
-                    phase="planning",
-                    step=planning_step,
-                    command=action.command,
-                    rationale=action.rationale,
-                    result=result,
-                    candidate_values=[candidate.value for candidate in candidates],
-                    environment_issue=environment_issue,
-                )
-                self._record_observation_kind(last_observation)
-                self._record_command_kind(action.command)
-                if environment_issue:
-                    self.environment_issue_reason = environment_issue
-                    return None, last_observation
-                if candidates:
-                    last_observation += "\n\n" + t(self.language, "flag_candidates") + "\n" + self._candidate_summary()
-                if self.candidates.accepted_candidate():
-                    return (
-                        self._planning_found_candidate_plan(),
-                        last_observation,
-                    )
-                if self._try_validate_candidates(
-                    candidates=candidates,
-                    history=history,
-                    last_observation=last_observation,
-                ):
-                    return (
-                        self._planning_found_candidate_plan(),
-                        last_observation,
-                    )
-                continue
-
-            if isinstance(action, SetPlanAction):
-                self._emit("plan_ready", phase="planning", step=planning_step)
-                return plan_from_action(action), last_observation
-
-            if isinstance(action, SubmitFlagAction):
-                self._emit("flag_submitted", phase="planning", step=planning_step, flag=action.flag)
-                candidate = self.candidates.add(
-                    action.flag,
-                    source="submit_flag",
-                    step=-planning_step,
-                    context=action.rationale,
-                )
-                self.notebook.record_submit(step=-planning_step, flag=action.flag, rationale=action.rationale)
-                if candidate:
-                    if candidate.changed_in_last_update:
-                        self.logger.log_candidate(candidate)
-                        self.logger.log(
-                            "flag_candidate",
-                            planning_step=planning_step,
-                            candidate=candidate,
-                        )
-                    if candidate.status == "accepted" and candidate_is_finalizable(candidate):
-                        return (
-                            self._planning_submitted_candidate_plan(action.rationale),
-                            last_observation,
-                        )
-                    if (
-                        candidate.source == "submit_flag"
-                        and candidate.seen_count >= 3
-                        and not candidate_is_finalizable(candidate)
-                    ):
-                        return self._fallback_plan(
-                            planning_history,
-                            _message(
-                                self.language,
-                                en=(
-                                    "Planning stopped early because the model repeatedly "
-                                    "submitted an unsupported flag candidate."
-                                ),
-                                zh="模型反复提交缺少证据的 flag 候选，规划阶段已提前收敛。",
-                            ),
-                        ), last_observation
-                planning_history.append(
-                    {
-                        "phase": "planning",
-                        "planning_step": planning_step,
-                        "action": "submit_flag",
-                        "candidate": candidate.prompt_dict() if candidate else None,
-                    }
-                )
-                continue
-
-            if isinstance(action, FinishAction):
-                return self._fallback_plan(planning_history, action.rationale), last_observation
-
-        return self._fallback_plan(
-            planning_history,
-            _message(
-                self.language,
-                en="Planning step budget exhausted.",
-                zh="规划步骤预算已耗尽。",
-            ),
-        ), last_observation
+            return RunCommandAction(action="run_command", command=action.arguments["command"], rationale=action.rationale)
+        return action
 
     def _fallback_plan(self, planning_history: list[dict[str, Any]], rationale: str) -> PlanResult:
         inspected = [item.get("command", "") for item in planning_history if item.get("command")]
@@ -991,7 +424,7 @@ class AgentLoop:
     def _repair_language_if_needed(
         self,
         response: str,
-        action: RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+        action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
         schema_hint: str | None = None,
     ) -> RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction | None:
         language_error = self._action_language_error(action)
@@ -1002,7 +435,7 @@ class AgentLoop:
 
     def _action_language_error(
         self,
-        action: RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+        action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
     ) -> str | None:
         fields = _natural_language_fields(action)
         if not fields:
@@ -1098,7 +531,6 @@ class AgentLoop:
                 continue
             if not allow_submit_only and not any(source != "submit_flag" for source in candidate.sources):
                 continue
-            self.validated_candidate_revisions.add(revision_key)
             validation = self._validate_candidate(
                 candidate=candidate,
                 history=history,
@@ -1106,6 +538,7 @@ class AgentLoop:
             )
             if validation is None:
                 continue
+            self.validated_candidate_revisions.add(revision_key)
             if validation.verdict == "trusted" and validation.confidence >= 75:
                 accepted = self.candidates.mark_accepted(
                     candidate.value,
@@ -1158,6 +591,8 @@ class AgentLoop:
                 candidate=candidate.prompt_dict(),
                 error=str(exc),
             )
+            if isinstance(exc, (TimeoutError, ConnectionError)) or is_retryable_model_error(exc):
+                raise
             return None
         self.logger.log(
             "candidate_validation_response",
@@ -1237,6 +672,8 @@ class AgentLoop:
             )
         except Exception as exc:
             self.logger.log("candidate_adjudication_failed", error=str(exc))
+            if isinstance(exc, (TimeoutError, ConnectionError)) or is_retryable_model_error(exc):
+                raise
             return None
         self.logger.log("candidate_adjudication_response", response=response)
         try:
@@ -1358,14 +795,14 @@ def plan_from_action(action: SetPlanAction) -> PlanResult:
 
 
 def _natural_language_fields(
-    action: RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+    action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
 ) -> list[str]:
     fields: list[str] = []
     if isinstance(action, SetPlanAction):
         fields.extend([action.summary, action.chosen_strategy, action.rationale])
         fields.extend(action.steps)
         fields.extend(action.alternatives)
-    elif isinstance(action, (RunCommandAction, SubmitFlagAction, FinishAction)):
+    elif isinstance(action, (CallToolAction, RunCommandAction, SubmitFlagAction, FinishAction)):
         fields.append(action.rationale)
     return [field.strip() for field in fields if field and field.strip()]
 

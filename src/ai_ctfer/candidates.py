@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from .flag import find_flags, is_placeholder_flag, matches_flag
 
@@ -71,6 +71,19 @@ class FlagCandidateStore:
 
     def prompt_items(self) -> list[dict[str, object]]:
         return [candidate.prompt_dict() for candidate in self.visible()]
+
+    def snapshot(self) -> list[dict[str, object]]:
+        """Keep rejected candidates, evidence and revision counters across restarts."""
+        return [asdict(candidate) for candidate in self._all]
+
+    def restore(self, records: list[dict[str, object]]) -> None:
+        """Restore records directly, without rescoring or incrementing seen counts."""
+        candidates = [FlagCandidate(**record) for record in records]
+        by_normalized = {candidate.normalized_value: candidate for candidate in candidates}
+        if len(by_normalized) != len(candidates):
+            raise ValueError("Duplicate candidate in checkpoint")
+        self._all = candidates
+        self._by_normalized = by_normalized
 
     def add_from_text(
         self,

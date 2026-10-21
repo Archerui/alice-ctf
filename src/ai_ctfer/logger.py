@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from .config import Language
 from .i18n import t
 
@@ -15,6 +17,8 @@ class RunLogger:
         self.run_dir = run_dir
         self.trace_path = run_dir / "trace.jsonl"
         self.candidates_path = run_dir / "flag_candidates.jsonl"
+        self.tools_path = run_dir / "tools.jsonl"
+        self.state_path = run_dir / "state.json"
         self.run_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
@@ -51,6 +55,11 @@ class RunLogger:
         with self.candidates_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(_jsonable(record), ensure_ascii=False) + "\n")
 
+    def log_tool(self, event: str, **payload: Any) -> None:
+        record = {"ts": datetime.now(UTC).isoformat(), "event": event, **payload}
+        with self.tools_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_jsonable(record), ensure_ascii=False) + "\n")
+
     def write_final_flag(self, flag: str) -> None:
         (self.run_dir / "final_flag.txt").write_text(flag + "\n", encoding="utf-8")
 
@@ -67,8 +76,11 @@ class RunLogger:
 
 
 def _jsonable(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
     if is_dataclass(value):
-        return _jsonable(asdict(value))
+        # Complete command output is stored separately as an artifact.
+        return _jsonable({key: item for key, item in asdict(value).items() if not key.startswith("raw_")})
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, dict):
