@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -61,20 +63,21 @@ def write_solve_artifact(
     flag: str,
     language: Language,
 ) -> Path:
-    source = find_solution_script(run_dir)
+    source = find_solution_script(run_dir, flag)
     if source is not None:
         target = challenge_dir / source.name
         text = source.read_text(encoding="utf-8", errors="replace")
         target.write_text(script_header(flag, language, source.suffix) + text, encoding="utf-8")
         return target
 
-    command = find_reproduction_command(run_dir, flag)
     target = challenge_dir / DEFAULT_SOLVE_NAME
-    target.write_text(build_fallback_solve(flag=flag, command=command, language=language), encoding="utf-8")
+    # A historical shell command may depend on files, paths or side effects that
+    # are not exported. Do not silently replay it, or substitute a stale script.
+    target.write_text(build_fallback_solve(flag=flag, language=language), encoding="utf-8")
     return target
 
 
-def find_solution_script(run_dir: Path) -> Path | None:
+def find_solution_script(run_dir: Path, flag: str | None = None) -> Path | None:
     team_success = _load_team_success(run_dir)
     if team_success is not None:
         # A team export must use the selected worker's published script, never
@@ -94,30 +97,104 @@ def find_solution_script(run_dir: Path) -> Path | None:
             return path
         return None
     work_dir = run_dir / "work"
-    if not work_dir.exists():
+    if not work_dir.is_dir() or work_dir.is_symlink() or not flag:
         return None
-    candidates: list[Path] = []
-    for name in SCRIPT_CANDIDATE_NAMES:
-        candidates.extend(path for path in work_dir.rglob(name) if path.is_file())
-    if not candidates:
-        candidates.extend(
-            path
-            for path in work_dir.rglob("*")
-            if path.is_file()
-            and path.suffix in {".py", ".sage", ".sh"}
-            and path.name not in {"task.py", "server.py", "chall.py"}
-        )
-    if not candidates:
+    for command in successful_flag_commands(run_dir, flag):
+        script = command_script(command, work_dir)
+        if script is not None:
+            return script
+    return None
+
+
+def command_script(command: str, work_dir: Path) -> Path | None:
+    """Resolve one executed script, never a script merely mentioned in arguments.
+
+    This deliberately supports a small subset of shell syntax, including the
+    common ``cd /work && timeout ... python solve.py 2>&1 | tail -80`` wrapper.
+    Ambiguous pipelines, inline programs and shell substitutions are not an
+    independent script export; retain the result-only fallback for those.
+    """
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
         return None
-    priority = {name: index for index, name in enumerate(SCRIPT_CANDIDATE_NAMES)}
-    return sorted(
-        candidates,
-        key=lambda path: (
-            priority.get(path.name, len(priority)),
-            len(path.parts),
-            path.name,
-        ),
-    )[0]
+    segments: list[tuple[list[str], str]] = []
+    segment: list[str] = []
+    for token in tokens:
+        if token in {"&&", ";", "|"}:
+            segments.append((segment, token))
+            segment = []
+        elif token in {"&", "||"}:
+            return None
+        else:
+            segment.append(token)
+    segments.append((segment, ""))
+    cwd = work_dir
+    scripts: list[Path] = []
+    for args, separator in segments:
+        if not args:
+            return None
+        # This redirection does not change the command's input or output files.
+        if args[-3:] in (["2", ">&", "1"], ["1", ">&", "2"]):
+            args = args[:-3]
+        if not args or any(set(token) <= set(";&|<>") for token in args):
+            return None
+        if args[0] == "cd":
+            if len(args) != 2 or separator != "&&":
+                return None
+            resolved = workspace_path(args[1], cwd, work_dir)
+            if resolved is None or not resolved.is_dir():
+                return None
+            cwd = resolved
+            continue
+        if args[0] == "env":
+            args = args[1:]
+        while args and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", args[0]):
+            args = args[1:]
+        if args and Path(args[0]).name == "timeout":
+            args = args[1:]
+            if not args or not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", args[0]):
+                return None
+            args = args[1:]
+        if not args:
+            return None
+        executable = Path(args[0]).name
+        if re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?", executable):
+            args = args[1:]
+            while args and args[0] in {"-u", "-B", "-O", "-OO", "-E", "-s", "-S", "-I"}:
+                args = args[1:]
+        elif executable in {"sage", "bash", "sh"}:
+            args = args[1:]
+        elif executable in {"head", "tail", "echo", "printf", "pwd", "ls"}:
+            continue
+        elif Path(args[0]).suffix not in {".py", ".sage", ".sh"}:
+            return None
+        if not args or args[0].startswith("-"):
+            return None
+        script = workspace_path(args[0], cwd, work_dir)
+        if script is None or not script.is_file() or script.suffix not in {".py", ".sage", ".sh"}:
+            return None
+        scripts.append(script)
+    return scripts[0] if len(scripts) == 1 else None
+
+
+def workspace_path(value: str, cwd: Path, work_dir: Path) -> Path | None:
+    if any(char in value for char in "$`~\n"):
+        return None
+    path = Path(value)
+    if path.is_absolute():
+        if not path.is_relative_to("/work"):
+            return None
+        path = work_dir / path.relative_to("/work")
+    else:
+        path = cwd / path
+    # Reject redirects outside the workspace, including symlinked parents.
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        return None
+    resolved = path.resolve()
+    return resolved if resolved.is_relative_to(work_dir.resolve()) else None
 
 
 def script_header(flag: str, language: Language, suffix: str) -> str:
@@ -136,49 +213,28 @@ def script_header(flag: str, language: Language, suffix: str) -> str:
     )
 
 
-def build_fallback_solve(*, flag: str, command: str | None, language: Language) -> str:
+def build_fallback_solve(*, flag: str, language: Language) -> str:
     if language == "zh":
         intro = (
             "#!/usr/bin/env python3\n"
             "# 由 ai-ctfer 在解题成功后生成。\n"
             f"# 最终 flag: {flag}\n"
-            "# 未在运行工作区中找到独立 solve/exploit 脚本，因此此脚本保存最终结果，\n"
-            "# 并在可能时重放产生 flag 的命令。详细过程见 writeup.md。\n"
+            "# 未能依据成功命令确定独立解题脚本；此文件仅保存最终结果。\n"
+            "# 打印该 flag 不代表复现了解题过程。详细过程见 writeup.md。\n"
         )
-        no_command = "# 没有找到可安全重放的单条命令，直接输出最终 flag。\n"
     else:
         intro = (
             "#!/usr/bin/env python3\n"
             "# Generated by ai-ctfer after a successful solve.\n"
             f"# Final flag: {flag}\n"
-            "# No standalone solve/exploit script was found in the run workspace, so this\n"
-            "# script preserves the final result and replays the producing command if one\n"
-            "# was available. See writeup.md for the detailed process.\n"
-        )
-        no_command = "# No safe single-command replay was found; print the final flag.\n"
-
-    if command:
-        return (
-            intro
-            + "\nimport subprocess\n\n"
-            + f"COMMAND = {command!r}\n"
-            + f"FLAG = {flag!r}\n\n"
-            + "def main() -> None:\n"
-            + "    completed = subprocess.run(COMMAND, shell=True, text=True, capture_output=True, check=False)\n"
-            + "    if completed.stdout:\n"
-            + "        print(completed.stdout, end='')\n"
-            + "    if completed.stderr:\n"
-            + "        print(completed.stderr, end='')\n"
-            + "    if FLAG not in completed.stdout and FLAG not in completed.stderr:\n"
-            + "        print(FLAG)\n\n"
-            + "if __name__ == '__main__':\n"
-            + "    main()\n"
+            "# No standalone script could be identified from successful command evidence.\n"
+            "# This file preserves the final result; printing it is not a reproduction.\n"
+            "# See writeup.md for the detailed process.\n"
         )
 
     return (
         intro
         + "\n"
-        + no_command
         + f"FLAG = {flag!r}\n\n"
         + "def main() -> None:\n"
         + "    print(FLAG)\n\n"
@@ -205,6 +261,7 @@ def build_writeup(
     candidate_summary = summarize_candidates(candidate_log)
     failed_attempts = summarize_failed_attempts(trace_events, candidate_log, language)
     team_summary = summarize_team_success(run_dir, language)
+    result_only = find_solution_script(run_dir, flag) is None
 
     if language == "zh":
         return "\n".join(
@@ -216,6 +273,7 @@ def build_writeup(
                 f"- Flag: `{flag}`",
                 f"- 类别：`{challenge.category.value}`",
                 f"- 解题脚本：`{solve_path.name}`",
+                "- 复现状态：仅保存最终 flag，未确定有成功执行依据的独立脚本。" if result_only else "",
                 f"- 耗时：{run_duration}",
                 "",
                 "## 题目信息",
@@ -256,6 +314,7 @@ def build_writeup(
             f"- Flag: `{flag}`",
             f"- Category: `{challenge.category.value}`",
             f"- Solve script: `{solve_path.name}`",
+            "- Reproduction: result only; no standalone script identified from successful execution evidence." if result_only else "",
             f"- Elapsed: {run_duration}",
             "",
             "## Challenge Information",
@@ -404,18 +463,31 @@ def format_duration(total_seconds: int, language: Language) -> str:
     return f"{seconds}s"
 
 
-def find_reproduction_command(run_dir: Path, flag: str) -> str | None:
+def successful_flag_commands(run_dir: Path, flag: str) -> Iterator[str]:
+    """Commands whose successful recorded output contains the accepted flag."""
+    if not flag:
+        return
     for event in reversed(load_trace_events(run_dir)):
         if event.get("event") not in {"command_result", "planning_command_result"}:
             continue
-        result = event.get("result") or {}
+        result = event.get("result")
+        if not isinstance(result, dict) or result.get("exit_code") != 0 or result.get("timed_out"):
+            continue
         output = f"{result.get('stdout', '')}\n{result.get('stderr', '')}"
+        # Shell wrappers sometimes hide the interpreter's failure with a final
+        # successful echo. Honor the explicit status when one was recorded.
+        statuses = re.findall(r"(?m)^EXIT:(\d+)\s*$", output)
+        if any(int(status) != 0 for status in statuses):
+            continue
         if flag in output:
-            action = event.get("action") or {}
+            action = event.get("action") if isinstance(event.get("action"), dict) else {}
             command = action.get("command") or result.get("command")
-            if isinstance(command, str) and command.strip():
-                return command
-    return None
+            if isinstance(command, str) and command.strip() and flag not in command:
+                yield command
+
+
+def find_reproduction_command(run_dir: Path, flag: str) -> str | None:
+    return next(successful_flag_commands(run_dir, flag), None)
 
 
 def summarize_commands(events: list[dict[str, object]], language: Language, max_items: int = 30) -> str:

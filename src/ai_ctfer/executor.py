@@ -5,9 +5,11 @@ import subprocess
 import time
 import os
 import hashlib
+import logging
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from uuid import uuid4
 
 from .remote_guard import check_remote_guard
 from .schema import Remote
@@ -15,6 +17,7 @@ from .schema import Remote
 
 DEFAULT_IMAGE_NAME = "ai-ctfer-sandbox:latest"
 SANDBOX_HASH_LABEL = "ai-ctfer.sandbox_hash"
+LOGGER = logging.getLogger(__name__)
 
 
 def docker_network_mode(_remote: Remote) -> str:
@@ -149,10 +152,17 @@ class DockerExecutor:
 
         self.ensure_image()
         network = self.network_mode
+        # Create before starting: interrupting a combined `docker run` while
+        # the daemon is still creating can race cleanup and start a late orphan.
+        container_name = f"ai-ctfer-command-{uuid4().hex}"
         docker_command = [
             "docker",
-            "run",
+            "create",
             "--rm",
+            "--name",
+            container_name,
+            "--label",
+            f"ai-ctfer.workspace={workdir.resolve()}",
             "--network",
             network,
             "--user",
@@ -178,8 +188,9 @@ class DockerExecutor:
         ]
 
         started = time.monotonic()
+        pending_error: BaseException | None = None
         try:
-            completed = subprocess.run(
+            created = subprocess.run(
                 docker_command,
                 text=True,
                 stdout=subprocess.PIPE,
@@ -187,6 +198,14 @@ class DockerExecutor:
                 timeout=timeout_sec,
                 check=False,
             )
+            completed = created
+            if created.returncode == 0:
+                completed = subprocess.run(
+                    ["docker", "start", "--attach", container_name],
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    timeout=max(0.001, timeout_sec - (time.monotonic() - started)),
+                    check=False,
+                )
             duration = time.monotonic() - started
             stdout, stdout_truncated = truncate_text(
                 completed.stdout, max_output_chars
@@ -221,6 +240,43 @@ class DockerExecutor:
                 raw_stdout=_output_text(exc.stdout),
                 raw_stderr=_output_text(exc.stderr),
             )
+        except BaseException as exc:
+            pending_error = exc
+            raise
+        finally:
+            try:
+                _remove_command_container(container_name)
+            except Exception as cleanup_error:
+                if pending_error is None:
+                    # Do not report a successful command if its container may
+                    # still be executing and changing the workspace.
+                    raise
+                pending_error.add_note(str(cleanup_error))
+                LOGGER.warning("%s", cleanup_error)
+
+
+def _remove_command_container(name: str) -> None:
+    """Reap only this invocation, including after timeout or Ctrl-C."""
+    for attempt in range(3):
+        try:
+            removed = subprocess.run(
+                ["docker", "rm", "--force", name],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=10, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(
+                f"Cannot clean up sandbox container {name}; it may still be running. "
+                f"Inspect it with docker inspect {name}."
+            ) from exc
+        detail = (removed.stderr or removed.stdout or "").strip()
+        if removed.returncode == 0 or "no such container:" in detail.lower():
+            return
+        # --rm may already be removing a normally exited container.
+        if "removal" in detail.lower() and "already in progress" in detail.lower() and attempt < 2:
+            time.sleep(0.1)
+            continue
+        raise RuntimeError(f"Cannot clean up sandbox container {name}: {detail}")
 
 
 def _output_text(value: str | bytes | None) -> str:

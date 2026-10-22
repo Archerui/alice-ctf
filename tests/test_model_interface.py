@@ -1,4 +1,5 @@
 from pathlib import Path
+import runpy
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,9 @@ def test_provider_registry_is_loaded_from_root_config_file() -> None:
     repo_root = Path(__file__).resolve().parents[1]
 
     assert (repo_root / "model_providers.py").exists()
-    assert model_interface.DEFAULT_MODEL_PROVIDER == "gpt"
+    settings = runpy.run_path(str(repo_root / "model_providers.py"))
+    assert model_interface.DEFAULT_MODEL_PROVIDER == settings["DEFAULT_MODEL_PROVIDER"]
+    assert model_interface.MODEL_PROVIDERS == settings["MODEL_PROVIDERS"]
     assert "gpt" in model_interface.MODEL_PROVIDERS
     assert "deepseek" in model_interface.MODEL_PROVIDERS
     assert model_interface.MODEL_PROVIDERS["deepseek"]["api_style"] == "chat_completions"

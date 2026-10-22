@@ -91,6 +91,7 @@ def test_cli_solve_with_fake_flag(tmp_path: Path, monkeypatch) -> None:
 
 def test_cli_clean_runs_keeps_writeup_and_solve(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
     (tmp_path / ".ai-ctfer" / "runs" / "unit").mkdir(parents=True)
     (tmp_path / "ai-ctfer-notes.md").write_text("intermediate notes\n", encoding="utf-8")
     (tmp_path / "writeup.md").write_text("keep\n", encoding="utf-8")
@@ -107,6 +108,7 @@ def test_cli_clean_runs_keeps_writeup_and_solve(tmp_path: Path, monkeypatch) -> 
 
 def test_cli_clean_defaults_to_all_targets(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
     docker_commands: list[list[str]] = []
 
     def fake_docker_cleanup(command: list[str], result: clean_module.CleanResult) -> None:
@@ -132,6 +134,7 @@ def test_cli_clean_defaults_to_all_targets(tmp_path: Path, monkeypatch) -> None:
 
 def test_cli_short_aliases(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
 
     result = runner.invoke(app, ["i", str(tmp_path)])
     assert result.exit_code == 0

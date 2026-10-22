@@ -168,6 +168,12 @@ When a challenge is solved, the CLI prints the flag first, then writes
 the challenge directory. The writeup includes the elapsed solve time. Their
 language follows `ai-ctfer language`.
 
+Single-agent export selects a script from commands that successfully produced
+the accepted flag, including names such as `solve_flag.py`. If the recorded
+command cannot identify a standalone script, the exported file and writeup
+explicitly mark it as result-only. Helper files and dependencies are not bundled;
+keep the run workspace for reproduction.
+
 Cleanup examples:
 
 ```bash
@@ -182,6 +188,11 @@ directory. `--runs` removes all saved parent/child runs and memory archives unde
 `.ai-ctfer`. `--docker-cache` runs `docker builder prune -f` on the current Docker
 builder, so it can remove unused build cache from other projects too. Default
 `clean` and `--all` include this cache cleanup.
+
+Before deleting run files, cleanup checks existing run locks and running Docker
+containers that mount those files. If they are still in use, or Docker is installed
+but cannot be inspected, cleanup stops and preserves the files. It does not stop
+active containers automatically. Do not start a new solve concurrently with cleanup.
 
 ## Tools and Run State
 
@@ -251,8 +262,10 @@ while independent local work may continue. There is no CLI command to clear
 that remote block.
 
 Recovery restores saved progress, not live TCP connections, background
-processes, or container state. Each command uses a temporary Docker container;
-an abrupt host-process exit can leave a container that needs manual cleanup.
+processes, or container state. Each command creates a named temporary Docker
+container; normal completion, timeout, and caught exceptions/interruption trigger
+explicit removal. A forced process kill or unavailable Docker daemon can still
+require manual cleanup.
 
 ## Multi-Agent Collaboration
 
@@ -380,11 +393,10 @@ then Docker-backed commands will fail too, including:
 - `ai-ctfer clean . --docker-cache`
 - `ai-ctfer clean . --all`
 
-Local cleanup still works without Docker permission:
-
-```bash
-ai-ctfer clean . --runs
-```
+`clean --runs` also needs Docker access when Docker is installed, so it can
+check whether containers still use the saved workspace. If Docker is not
+installed, offline cleanup checks run locks and reports that container use
+could not be checked.
 
 The usual fix is to add your user to the `docker` group:
 
@@ -424,14 +436,9 @@ docker rm -f <container-id>
 ai-ctfer clean . --image
 ```
 
-For a one-shot cleanup of all containers based on this image:
-
-```bash
-docker ps -aq --filter ancestor=ai-ctfer-sandbox:latest | xargs -r docker rm -f
-ai-ctfer clean . --image
-```
-
 When using default `clean`, `--all`, or explicitly combining `--runs` with
-`--image`, local run cleanup happens before image removal. An image-removal
-error does not undo that cleanup. With `--image` alone, run logs and
+`--image`, a running container mounting this challenge's saved files blocks
+cleanup before any deletion. After that check, local run cleanup happens before
+image removal; other containers using the image may still block image removal,
+and that error does not undo local cleanup. With `--image` alone, run logs and
 `ai-ctfer-notes.md` are left in place.

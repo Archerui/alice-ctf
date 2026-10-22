@@ -13,7 +13,7 @@
 # https://developers.openai.com/api/docs/models/gpt-6.1-sol
 # https://api-docs.deepseek.com/updates/
 
-DEFAULT_MODEL_PROVIDER = "gpt"
+DEFAULT_MODEL_PROVIDER = "deepseek"
 
 MODEL_PROVIDERS = {
     "gpt": {

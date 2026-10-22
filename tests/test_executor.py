@@ -41,7 +41,8 @@ def test_docker_executor_runs_as_host_user(monkeypatch, tmp_path: Path) -> None:
         return None
 
     def fake_run(command, **kwargs):
-        captured["command"] = command
+        if command[:2] == ["docker", "create"]:
+            captured["command"] = command
 
         class Completed:
             returncode = 0
@@ -75,8 +76,11 @@ def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, netw
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     executor.run("true", tmp_path, Remote(host="chall.test", port=31337), 1, 1000)
 
-    assert len(commands) == 1
+    assert len(commands) == 3
     command = commands[0]
+    name = command[command.index("--name") + 1]
+    assert commands[1] == ["docker", "start", "--attach", name]
+    assert commands[2] == ["docker", "rm", "--force", name]
     assert command[command.index("--network") + 1] == network_mode
     assert f"{tmp_path.resolve()}:/work:rw" in command
 
@@ -129,6 +133,8 @@ def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, tim
     stderr = "details\n" * 300
 
     def fake_run(command, **kwargs):
+        if command[:2] in (["docker", "rm"], ["docker", "create"]):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if timeout:
             raise subprocess.TimeoutExpired(command, 1, output=stdout.encode(), stderr=stderr.encode())
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=stderr)
@@ -143,3 +149,80 @@ def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, tim
     assert len(result.stdout) < len(stdout)
     assert result.raw_stdout == stdout
     assert result.raw_stderr == stderr
+
+
+@pytest.mark.parametrize("outcome", ["success", "timeout", "interrupt", "error"])
+def test_command_container_is_reaped_on_every_exit(monkeypatch, tmp_path, outcome):
+    containers = {"another-active-run"}
+    names = []
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "create"]:
+            name = command[command.index("--name") + 1]
+            names.append(name)
+            containers.add(name)
+            return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+        if command[:2] == ["docker", "start"]:
+            assert command[-1] in containers
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired(command, 1, output=b"partial")
+            if outcome == "interrupt":
+                raise KeyboardInterrupt()
+            if outcome == "error":
+                raise ConnectionError("docker transport disconnected")
+            return SimpleNamespace(returncode=0, stdout="done", stderr="")
+        assert command[:3] == ["docker", "rm", "--force"]
+        assert kwargs["timeout"] == 10
+        containers.remove(command[-1])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    executor = DockerExecutor()
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    for _ in range(2):
+        if outcome in {"interrupt", "error"}:
+            with pytest.raises(KeyboardInterrupt if outcome == "interrupt" else ConnectionError):
+                executor.run("sleep 30", tmp_path, Remote(), 1, 1000)
+        else:
+            result = executor.run("sleep 30", tmp_path, Remote(), 1, 1000)
+            assert result.timed_out is (outcome == "timeout")
+        assert containers == {"another-active-run"}
+    assert len(set(names)) == 2
+
+
+def test_already_auto_removed_container_is_not_an_error(monkeypatch, tmp_path):
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "rm"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="Error: No such container: " + command[-1])
+        return SimpleNamespace(returncode=0, stdout="done", stderr="")
+
+    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    executor = DockerExecutor()
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    assert executor.run("true", tmp_path, Remote(), 1, 1000).stdout == "done"
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_path, caplog, interrupted):
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "rm"]:
+            raise subprocess.TimeoutExpired(command, 10)
+        if interrupted and command[:2] == ["docker", "start"]:
+            raise KeyboardInterrupt()
+        return SimpleNamespace(returncode=0, stdout="done", stderr="")
+
+    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    executor = DockerExecutor()
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt) as error:
+            executor.run("true", tmp_path, Remote(), 1, 1000)
+        assert "ai-ctfer-command-" in error.value.__notes__[0]
+        assert "Cannot clean up sandbox" in caplog.text
+    else:
+        # An exception being handled by the caller must not hide this failure.
+        try:
+            raise ValueError("unrelated caller exception")
+        except ValueError:
+            with pytest.raises(RuntimeError, match="Cannot clean up sandbox container ai-ctfer-command-"):
+                executor.run("true", tmp_path, Remote(), 1, 1000)
