@@ -56,8 +56,8 @@ For a checkout that already has its dependencies in `.venv`, `./alice --help`
 also works directly from the repository root without installation into PATH.
 Developer installation with `python -m pip install -e ".[dev]"` is still supported.
 
-Set `DEEPSEEK_API_KEY` for `model.name: deepseek`, or `OPENAI_API_KEY` for
-`model.name: gpt`, before solving real challenges.
+Set `DEEPSEEK_API_KEY` (default, for `model.name: deepseek`), or
+`OPENAI_API_KEY` for `model.name: gpt`, before solving real challenges.
 
 The normal workflow is to install this CLI once, then run `alice s`
 inside a challenge directory containing only that challenge's attachments and
@@ -83,10 +83,10 @@ limits:
   max_output_chars: 50000
 
 model:
-  # name options: gpt, deepseek
-  # gpt => gpt-6.1-sol with high reasoning
+  # name options: deepseek, gpt
   # deepseek => deepseek-flash
-  name: gpt
+  # gpt => gpt-6.1-sol with high reasoning
+  name: deepseek
 ```
 
 Put raw connection text directly in `description`, such as `nc example.com
@@ -153,7 +153,7 @@ Then use any configured provider without editing schema or solver code:
 
 ```yaml
 model:
-  name: gpt
+  name: deepseek
 ```
 
 ## Solving and Cleanup
@@ -370,8 +370,8 @@ alice smoke --real-llm
 
 Smoke tests create a temporary challenge and do not read the current directory's
 `challenge.yml`. Real smoke uses `DEFAULT_MODEL_PROVIDER` from
-`model_providers.py` (currently `gpt`, requiring `OPENAI_API_KEY`); the smoke
-command has no `--model` option.
+`model_providers.py` (currently `deepseek`, requiring `DEEPSEEK_API_KEY`); the
+smoke command has no `--model` option.
 
 These smoke commands check the single-agent sandbox/model path.
 
