@@ -1,6 +1,6 @@
-from ai_ctfer.context import ContextBuilder
-from ai_ctfer.memory import MemoryManager
-from ai_ctfer.schema import Challenge
+from alice_ctf.context import ContextBuilder
+from alice_ctf.memory import MemoryManager
+from alice_ctf.schema import Challenge
 
 
 def test_early_relevant_fact_survives_history_truncation() -> None:

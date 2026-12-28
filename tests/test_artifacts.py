@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from ai_ctfer.artifacts import write_success_artifacts
-from ai_ctfer.artifacts import failed_event_reason
-from ai_ctfer.schema import Category, Challenge
+from alice_ctf.artifacts import write_success_artifacts
+from alice_ctf.artifacts import failed_event_reason
+from alice_ctf.schema import Category, Challenge
 
 
 def test_write_success_artifacts_copies_existing_solve_script(tmp_path: Path) -> None:
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "unit"
+    run_dir = tmp_path / ".alice" / "runs" / "unit"
     work = run_dir / "work"
     work.mkdir(parents=True)
     (work / "solve.py").write_text("print('flag{ok}')\n", encoding="utf-8")
@@ -63,7 +63,7 @@ def test_write_success_artifacts_copies_existing_solve_script(tmp_path: Path) ->
 
 
 def test_write_success_artifacts_generates_fallback_script(tmp_path: Path) -> None:
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "unit"
+    run_dir = tmp_path / ".alice" / "runs" / "unit"
     run_dir.mkdir(parents=True)
 
     artifacts = write_success_artifacts(
@@ -92,7 +92,7 @@ def test_failed_attempt_does_not_treat_hex_404_as_http_404() -> None:
 
 
 def export_with_commands(tmp_path: Path, events: list[dict]):
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "unit"
+    run_dir = tmp_path / ".alice" / "runs" / "unit"
     work = run_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
     (work / "solve.py").write_text("raise RuntimeError('stale failed solver')\n", encoding="utf-8")
@@ -167,7 +167,7 @@ def test_export_without_logs_does_not_guess_from_script_names(tmp_path: Path) ->
 
 
 def test_export_resolves_relative_script_after_cd(tmp_path: Path) -> None:
-    work = tmp_path / ".ai-ctfer" / "runs" / "unit" / "work"
+    work = tmp_path / ".alice" / "runs" / "unit" / "work"
     (work / "solution dir").mkdir(parents=True)
     (work / "solution dir" / "recover.py").write_text("# actual script\n")
     output = export_with_commands(tmp_path, [command_event("cd 'solution dir' && python3 recover.py")])
@@ -178,7 +178,7 @@ def test_export_resolves_relative_script_after_cd(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("command", ["python3 linked.py", "python3 ../outside.py", "python3 /tmp/outside.py"])
 def test_export_never_follows_script_outside_workspace(tmp_path: Path, command: str) -> None:
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "unit"
+    run_dir = tmp_path / ".alice" / "runs" / "unit"
     work = run_dir / "work"
     work.mkdir(parents=True)
     outside = run_dir / "outside.py"

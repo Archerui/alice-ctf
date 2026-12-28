@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ai_ctfer.artifact_store import ArtifactStore
-from ai_ctfer.state import RunState, ToolRecord
-from ai_ctfer.tool_protocol import ToolCall, ToolResult
+from alice_ctf.artifact_store import ArtifactStore
+from alice_ctf.state import RunState, ToolRecord
+from alice_ctf.tool_protocol import ToolCall, ToolResult
 
 
 def test_run_state_round_trip_preserves_tool_provenance_and_pending_call(tmp_path: Path) -> None:

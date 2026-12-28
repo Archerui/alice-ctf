@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.graph_runtime import GraphRuntime
-from ai_ctfer.logger import RunLogger
-from ai_ctfer.loop import AgentLoop
-from ai_ctfer.persistence import ExecutionLedger
-from ai_ctfer.schema import Category, Challenge, Limits
-from ai_ctfer.state import RunState
+from alice_ctf.executor import CommandResult
+from alice_ctf.graph_runtime import GraphRuntime
+from alice_ctf.logger import RunLogger
+from alice_ctf.loop import AgentLoop
+from alice_ctf.persistence import ExecutionLedger
+from alice_ctf.schema import Category, Challenge, Limits
+from alice_ctf.state import RunState
 
 
 class SequenceLLM:

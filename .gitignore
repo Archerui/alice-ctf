@@ -7,12 +7,12 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
-.ai-ctfer/
+.alice/
 dist/
 build/
 *.egg-info/
 project.md
-ai-ctfer-notes.md
+alice-notes.md
 
 # Local test workspaces and generated test folders
 test/

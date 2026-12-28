@@ -1,4 +1,4 @@
-from ai_ctfer.flag import find_flags, matches_flag
+from alice_ctf.flag import find_flags, matches_flag
 
 
 def test_find_flags_prefers_custom_regex_and_dedupes() -> None:

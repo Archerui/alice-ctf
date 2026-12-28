@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from ai_ctfer.actions import RunCommandAction, SetPlanAction
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.llm import StaticLLMClient
-from ai_ctfer.loop import AgentLoop, PlanResult
-from ai_ctfer.schema import Challenge
+from alice_ctf.actions import RunCommandAction, SetPlanAction
+from alice_ctf.executor import CommandResult
+from alice_ctf.llm import StaticLLMClient
+from alice_ctf.loop import AgentLoop, PlanResult
+from alice_ctf.schema import Challenge
 
 
 class FakeExecutor:
@@ -27,7 +27,7 @@ def test_plan_markdown_uses_selected_language() -> None:
         rationale="规划阶段信息足够。",
     )
 
-    assert "# ai-ctfer 计划" in plan.to_markdown("zh")
+    assert "# alice 计划" in plan.to_markdown("zh")
     assert "选定策略：" in plan.to_markdown("zh")
 
 

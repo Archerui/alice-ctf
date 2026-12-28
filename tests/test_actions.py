@@ -1,6 +1,6 @@
 import pytest
 
-from ai_ctfer.actions import CallToolAction, FinishAction, RunCommandAction, SetPlanAction, parse_action
+from alice_ctf.actions import CallToolAction, FinishAction, RunCommandAction, SetPlanAction, parse_action
 
 
 def test_parse_action_accepts_fenced_json() -> None:

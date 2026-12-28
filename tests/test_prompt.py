@@ -3,15 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from ai_ctfer.prompt import (
+from alice_ctf.prompt import (
     PromptBuilder,
     build_candidate_validation_messages,
     build_repair_messages,
     compact_history,
     skill_for_category,
 )
-from ai_ctfer.loop import PlanResult
-from ai_ctfer.schema import Category, Challenge
+from alice_ctf.loop import PlanResult
+from alice_ctf.schema import Category, Challenge
 
 
 def test_prompt_skill_selection() -> None:
@@ -20,7 +20,7 @@ def test_prompt_skill_selection() -> None:
 
 
 def test_crypto_skill_prefers_factordb_for_rsa() -> None:
-    crypto_skill = Path("src/ai_ctfer/prompts/skills/crypto.md").read_text()
+    crypto_skill = Path("src/alice_ctf/prompts/skills/crypto.md").read_text()
 
     assert "rsa_factordb" in crypto_skill
     assert "https://factordb.com/api" in crypto_skill
@@ -30,7 +30,7 @@ def test_crypto_skill_prefers_factordb_for_rsa() -> None:
 
 
 def test_pwn_skill_uses_authorized_challenge_wording() -> None:
-    pwn_skill = Path("src/ai_ctfer/prompts/skills/pwn.md").read_text()
+    pwn_skill = Path("src/alice_ctf/prompts/skills/pwn.md").read_text()
 
     assert "authorized CTF native-binary puzzle" in pwn_skill
     assert "supplied challenge binary and endpoint" in pwn_skill

@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from ai_ctfer import llm
+from alice_ctf import llm
 
 
 def test_create_llm_client_uses_model_provider(monkeypatch) -> None:

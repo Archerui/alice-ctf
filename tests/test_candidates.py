@@ -1,4 +1,4 @@
-from ai_ctfer.candidates import FlagCandidateStore
+from alice_ctf.candidates import FlagCandidateStore
 
 
 def test_crypto_solve_script_output_auto_accepts() -> None:

@@ -4,17 +4,17 @@ from pathlib import Path
 
 import pytest
 
-import ai_ctfer.clean as clean_module
-from ai_ctfer.clean import clean_ai_ctfer
-from ai_ctfer.persistence import RunLock
+import alice_ctf.clean as clean_module
+from alice_ctf.clean import clean_alice
+from alice_ctf.persistence import RunLock
 
 
 @pytest.fixture
 def saved_run(tmp_path: Path) -> Path:
-    run = tmp_path / ".ai-ctfer" / "runs" / "old-run"
+    run = tmp_path / ".alice" / "runs" / "old-run"
     (run / "work").mkdir(parents=True)
     (run / "state.json").write_text('{"status":"success"}')
-    (tmp_path / "ai-ctfer-notes.md").write_text("saved evidence")
+    (tmp_path / "alice-notes.md").write_text("saved evidence")
     return run
 
 
@@ -51,12 +51,12 @@ def test_clean_refuses_orphan_container_before_deleting_anything(saved_run, monk
     challenge = saved_run.parents[2]
     commands = _mock_containers(monkeypatch, [_container(saved_run / workspace)])
 
-    result = clean_ai_ctfer(workdir=challenge)
+    result = clean_alice(workdir=challenge)
 
     assert not result.ok
     assert "abcdef012345 (old-sandbox)" in result.errors[0]
     assert (saved_run / "state.json").exists()
-    assert (challenge / "ai-ctfer-notes.md").exists()
+    assert (challenge / "alice-notes.md").exists()
     assert len(commands) == 2  # No image/cache cleanup on a blocked run cleanup.
 
 
@@ -64,7 +64,7 @@ def test_clean_refuses_orphan_container_before_deleting_anything(saved_run, monk
 def test_clean_refuses_active_run_even_between_docker_calls(saved_run, monkeypatch, workspace):
     monkeypatch.setattr(clean_module.shutil, "which", lambda _name: None)
     with RunLock(saved_run / workspace):
-        result = clean_ai_ctfer(workdir=saved_run.parents[2], runs=True)
+        result = clean_alice(workdir=saved_run.parents[2], runs=True)
 
     assert not result.ok
     assert "Run is still active" in result.errors[0]
@@ -79,12 +79,12 @@ def test_offline_cleanup_removes_stale_unlocked_run(saved_run, monkeypatch):
     (challenge / "writeup.md").write_text("keep")
     (challenge / "solve.py").write_text("keep")
 
-    result = clean_ai_ctfer(workdir=challenge, runs=True)
+    result = clean_alice(workdir=challenge, runs=True)
 
     assert result.ok
     assert any("checked run locks only" in message for message in result.messages)
-    assert not (challenge / ".ai-ctfer").exists()
-    assert not (challenge / "ai-ctfer-notes.md").exists()
+    assert not (challenge / ".alice").exists()
+    assert not (challenge / "alice-notes.md").exists()
     assert (challenge / "writeup.md").exists()
     assert (challenge / "solve.py").exists()
 
@@ -93,26 +93,26 @@ def test_offline_cleanup_removes_stale_unlocked_run(saved_run, monkeypatch):
 def test_clean_ignores_unrelated_or_exited_containers(saved_run, monkeypatch, kind):
     source = saved_run / "work"
     if kind == "other-challenge":
-        source = saved_run.parents[3] / "other" / ".ai-ctfer" / "runs" / "one" / "work"
+        source = saved_run.parents[3] / "other" / ".alice" / "runs" / "one" / "work"
     if kind == "same-prefix":
-        source = saved_run.parents[2] / ".ai-ctfer-other" / "runs" / "one" / "work"
+        source = saved_run.parents[2] / ".alice-other" / "runs" / "one" / "work"
     container = _container(source, running=kind != "exited", mount_type="volume" if kind == "volume" else "bind")
     _mock_containers(monkeypatch, [container])
 
-    result = clean_ai_ctfer(workdir=saved_run.parents[2], runs=True)
+    result = clean_alice(workdir=saved_run.parents[2], runs=True)
 
     assert result.ok
     assert not saved_run.exists()
 
 
 def test_clean_checks_orphan_mount_even_after_run_directory_was_removed(tmp_path, monkeypatch):
-    (tmp_path / "ai-ctfer-notes.md").write_text("keep")
-    _mock_containers(monkeypatch, [_container(tmp_path / ".ai-ctfer" / "runs" / "missing" / "work")])
+    (tmp_path / "alice-notes.md").write_text("keep")
+    _mock_containers(monkeypatch, [_container(tmp_path / ".alice" / "runs" / "missing" / "work")])
 
-    result = clean_ai_ctfer(workdir=tmp_path, runs=True)
+    result = clean_alice(workdir=tmp_path, runs=True)
 
     assert not result.ok
-    assert (tmp_path / "ai-ctfer-notes.md").exists()
+    assert (tmp_path / "alice-notes.md").exists()
 
 
 @pytest.mark.parametrize("failure", ["permission", "timeout", "missing-command", "invalid-inspect"])
@@ -130,12 +130,12 @@ def test_clean_preserves_records_when_docker_check_fails(saved_run, monkeypatch,
 
     monkeypatch.setattr(clean_module.subprocess, "run", run)
 
-    result = clean_ai_ctfer(workdir=saved_run.parents[2], runs=True)
+    result = clean_alice(workdir=saved_run.parents[2], runs=True)
 
     assert not result.ok
     assert "Cannot check running Docker containers" in result.errors[0]
     assert (saved_run / "state.json").exists()
-    assert (saved_run.parents[2] / "ai-ctfer-notes.md").exists()
+    assert (saved_run.parents[2] / "alice-notes.md").exists()
 
 
 def test_cleanup_releases_locks_after_container_check_failure(saved_run, monkeypatch):
@@ -143,7 +143,7 @@ def test_cleanup_releases_locks_after_container_check_failure(saved_run, monkeyp
         pass
     _mock_containers(monkeypatch, [_container(saved_run / "work")])
 
-    assert not clean_ai_ctfer(workdir=saved_run.parents[2], runs=True).ok
+    assert not clean_alice(workdir=saved_run.parents[2], runs=True).ok
 
     with RunLock(saved_run):
         assert (saved_run / "state.json").exists()
@@ -154,7 +154,7 @@ def test_image_only_cleanup_does_not_check_or_delete_run_files(saved_run, monkey
     monkeypatch.setattr(clean_module, "run_docker_cleanup", lambda command, _result: commands.append(command))
     monkeypatch.setattr(clean_module, "_active_run_containers", lambda _path: pytest.fail("unexpected check"))
 
-    result = clean_ai_ctfer(workdir=saved_run.parents[2], image=True)
+    result = clean_alice(workdir=saved_run.parents[2], image=True)
 
     assert result.ok
     assert commands == [["docker", "rmi", clean_module.DEFAULT_IMAGE_NAME]]
@@ -182,7 +182,7 @@ def test_clean_handles_container_removed_between_ps_and_inspect(saved_run, monke
 
     monkeypatch.setattr(clean_module.subprocess, "run", run)
 
-    result = clean_ai_ctfer(workdir=saved_run.parents[2], runs=True)
+    result = clean_alice(workdir=saved_run.parents[2], runs=True)
 
     assert len(commands) == 3  # A disappeared container must not skip remaining IDs.
     assert result.ok is not still_active
@@ -212,9 +212,9 @@ def test_clean_does_not_ignore_other_inspection_failures(saved_run, monkeypatch,
 
     monkeypatch.setattr(clean_module.subprocess, "run", run)
 
-    result = clean_ai_ctfer(workdir=saved_run.parents[2], runs=True)
+    result = clean_alice(workdir=saved_run.parents[2], runs=True)
 
     assert not result.ok
     assert "Cannot check running Docker containers" in result.errors[0]
     assert (saved_run / "state.json").exists()
-    assert (saved_run.parents[2] / "ai-ctfer-notes.md").exists()
+    assert (saved_run.parents[2] / "alice-notes.md").exists()

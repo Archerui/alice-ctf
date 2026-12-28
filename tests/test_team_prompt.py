@@ -3,13 +3,13 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from ai_ctfer.schema import Challenge
-from ai_ctfer.team_prompt import (
+from alice_ctf.schema import Challenge
+from alice_ctf.team_prompt import (
     build_solver_messages,
     build_supervisor_messages,
     build_verifier_messages,
 )
-from ai_ctfer.team_protocol import Subtask, WorkerResult
+from alice_ctf.team_protocol import Subtask, WorkerResult
 
 
 def worker_result() -> WorkerResult:

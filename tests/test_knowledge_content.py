@@ -13,7 +13,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "src" / "ai_ctfer"
+PACKAGE = ROOT / "src" / "alice_ctf"
 LIBRARY = PACKAGE / "knowledge"
 SKILLS = LIBRARY / "skills"
 CASES = LIBRARY / "cases"
@@ -55,7 +55,7 @@ def test_library_inventory_and_original_sources() -> None:
         for skill_id in SKILL_IDS
     }
     assert origins == {
-        f"src/ai_ctfer/prompts/skills/{category}.md"
+        f"src/alice_ctf/prompts/skills/{category}.md"
         for category in ("general", "unknown", "crypto", "web", "pwn", "rev", "forensics", "misc")
     }
 
@@ -120,7 +120,7 @@ def test_incompatible_background_and_fake_flag_examples_not_migrated() -> None:
 
 def test_packaged_distribution_includes_all_knowledge_files() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    patterns = config["tool"]["setuptools"]["package-data"]["ai_ctfer"]
+    patterns = config["tool"]["setuptools"]["package-data"]["alice_ctf"]
     files = [LIBRARY / "README.md", *SKILLS.glob("*/SKILL.md"), *SKILLS.glob("*/references/*.md"), *CASES.glob("*.yml")]
     assert len(files) == 30
     for path in files:

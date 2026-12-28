@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from ai_ctfer.model_interface import default_model_provider
-from ai_ctfer.schema import Category, load_challenge
-from ai_ctfer.smoke import SMOKE_HEX, write_smoke_challenge
+from alice_ctf.model_interface import default_model_provider
+from alice_ctf.schema import Category, load_challenge
+from alice_ctf.smoke import SMOKE_HEX, write_smoke_challenge
 
 
 def test_write_smoke_challenge(tmp_path: Path) -> None:

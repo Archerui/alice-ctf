@@ -1,4 +1,4 @@
-from ai_ctfer.validation import parse_candidate_validation
+from alice_ctf.validation import parse_candidate_validation
 
 
 def test_parse_candidate_validation_accepts_fenced_json() -> None:

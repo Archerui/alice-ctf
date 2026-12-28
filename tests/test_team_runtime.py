@@ -10,11 +10,11 @@ from threading import Barrier, Event, Lock
 
 import pytest
 
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.logger import RunLogger
-from ai_ctfer.schema import Challenge, Limits
-from ai_ctfer.team_runtime import TeamLoop
-from ai_ctfer.team_worker import WorkerRunner
+from alice_ctf.executor import CommandResult
+from alice_ctf.logger import RunLogger
+from alice_ctf.schema import Challenge, Limits
+from alice_ctf.team_runtime import TeamLoop
+from alice_ctf.team_worker import WorkerRunner
 
 
 FLAG = "flag{local_check}"

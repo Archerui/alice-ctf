@@ -6,9 +6,9 @@ import pytest
 import httpx
 from openai import APIConnectionError
 
-from ai_ctfer import model_interface
-from ai_ctfer.model_interface import ChatCall, call_chat_model, create_chat_client
-from ai_ctfer.schema import LLMConfig
+from alice_ctf import model_interface
+from alice_ctf.model_interface import ChatCall, call_chat_model, create_chat_client
+from alice_ctf.schema import LLMConfig
 
 
 def test_provider_registry_is_loaded_from_root_config_file() -> None:

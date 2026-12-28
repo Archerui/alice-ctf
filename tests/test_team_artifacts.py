@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai_ctfer.artifact_store import ArtifactStore
-from ai_ctfer.artifacts import write_success_artifacts
-from ai_ctfer.schema import Challenge
-from ai_ctfer.team_artifacts import publish_team_success
-from ai_ctfer.team_protocol import (
+from alice_ctf.artifact_store import ArtifactStore
+from alice_ctf.artifacts import write_success_artifacts
+from alice_ctf.schema import Challenge
+from alice_ctf.team_artifacts import publish_team_success
+from alice_ctf.team_protocol import (
     EvidenceRef,
     TeamArtifactRef,
     VerificationCheck,
@@ -23,7 +23,7 @@ from ai_ctfer.team_protocol import (
 
 @pytest.fixture
 def team(tmp_path: Path):
-    parent = tmp_path / ".ai-ctfer" / "runs" / "team"
+    parent = tmp_path / ".alice" / "runs" / "team"
     worker = parent / "tasks" / "solve-local" / "run"
     verifier = parent / "tasks" / "verify-local" / "run"
     for run_dir in (parent, worker, verifier):

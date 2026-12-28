@@ -3,8 +3,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from ai_ctfer.artifact_store import ArtifactRef
-from ai_ctfer.team_protocol import (
+from alice_ctf.artifact_store import ArtifactRef
+from alice_ctf.team_protocol import (
     CancelAction,
     DispatchAction,
     EvidenceRef,

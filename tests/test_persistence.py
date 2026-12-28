@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai_ctfer.executor import DockerExecutor
-from ai_ctfer.artifact_store import ArtifactStore
-from ai_ctfer.persistence import (
+from alice_ctf.executor import DockerExecutor
+from alice_ctf.artifact_store import ArtifactStore
+from alice_ctf.persistence import (
     EnvironmentMismatchError,
     ExecutionLedger,
     RunLock,
@@ -18,8 +18,8 @@ from ai_ctfer.persistence import (
     UncertainToolExecution,
     validate_artifacts,
 )
-from ai_ctfer.schema import Challenge, load_challenge
-from ai_ctfer.tool_protocol import ToolCall, ToolError, ToolResult
+from alice_ctf.schema import Challenge, load_challenge
+from alice_ctf.tool_protocol import ToolCall, ToolError, ToolResult
 
 
 class FakeExecutor:
@@ -190,7 +190,7 @@ def test_run_lock_releases_when_exception_escapes(tmp_path):
 def create_manifest(tmp_path, executor=None, with_schema=True, **overrides):
     challenge_dir = tmp_path / "challenge"
     challenge_dir.mkdir(exist_ok=True)
-    run_dir = challenge_dir / ".ai-ctfer" / "runs" / "example"
+    run_dir = challenge_dir / ".alice" / "runs" / "example"
     work_dir = run_dir / "work"
     work_dir.mkdir(parents=True)
     if with_schema:
@@ -199,7 +199,7 @@ def create_manifest(tmp_path, executor=None, with_schema=True, **overrides):
             encoding="utf-8",
         )
     (challenge_dir / "attachment.txt").write_text("original challenge input", encoding="utf-8")
-    (challenge_dir / "ai-ctfer-notes.md").write_text("mutable notes", encoding="utf-8")
+    (challenge_dir / "alice-notes.md").write_text("mutable notes", encoding="utf-8")
     (challenge_dir / "writeup.md").write_text("mutable writeup", encoding="utf-8")
     challenge = load_challenge(challenge_dir)
     arguments = {
@@ -227,7 +227,7 @@ def test_manifest_round_trip_includes_regex_and_preserves_workspace(tmp_path, mo
 def test_manifest_accepts_generated_outputs_and_does_not_import_new_attachments(tmp_path):
     manifest = create_manifest(tmp_path)
     challenge_dir = Path(manifest.challenge_dir)
-    (challenge_dir / "ai-ctfer-notes.md").write_text("new notes", encoding="utf-8")
+    (challenge_dir / "alice-notes.md").write_text("new notes", encoding="utf-8")
     (challenge_dir / "writeup.md").write_text("new writeup", encoding="utf-8")
     (challenge_dir / "new-file.txt").write_text("new input", encoding="utf-8")
     manifest.validate(executor=FakeExecutor())
@@ -345,7 +345,7 @@ def test_unresolved_image_cannot_be_bound_for_dispatch(tmp_path):
 
 
 def test_model_provider_configuration_drift_detected_without_saving_api_keys(tmp_path, monkeypatch):
-    from ai_ctfer import model_interface
+    from alice_ctf import model_interface
 
     manifest = create_manifest(tmp_path)
     provider = manifest.challenge["model"]["name"]
@@ -356,7 +356,7 @@ def test_model_provider_configuration_drift_detected_without_saving_api_keys(tmp
 
 
 def test_provider_url_is_only_stored_as_hash(tmp_path, monkeypatch):
-    monkeypatch.setattr("ai_ctfer.persistence.get_base_url", lambda _: "https://user:secret@example.test/api")
+    monkeypatch.setattr("alice_ctf.persistence.get_base_url", lambda _: "https://user:secret@example.test/api")
     manifest = create_manifest(tmp_path)
     serialized = (Path(manifest.run_dir) / "manifest.json").read_text()
     assert "secret" not in serialized
@@ -365,8 +365,8 @@ def test_provider_url_is_only_stored_as_hash(tmp_path, monkeypatch):
 
 
 def test_docker_identity_never_builds_and_supports_missing_docker(monkeypatch):
-    monkeypatch.setattr("ai_ctfer.executor.shutil.which", lambda _: None)
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", lambda *_args, **_kwargs: pytest.fail("No Docker"))
+    monkeypatch.setattr("alice_ctf.executor.shutil.which", lambda _: None)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", lambda *_args, **_kwargs: pytest.fail("No Docker"))
     identity = DockerExecutor().persistence_identity()
     assert identity["image_id"] is None
     assert len(identity["sandbox_context_hash"]) == 64
@@ -380,8 +380,8 @@ def test_docker_identity_captures_image_and_recipe_without_running_container(mon
         assert command[:3] == ["docker", "image", "inspect"]
         return SimpleNamespace(returncode=0, stdout="sha256:image\n" if command[4] == "{{.Id}}" else "recipe\n")
 
-    monkeypatch.setattr("ai_ctfer.executor.shutil.which", lambda _: "/mock/docker")
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", inspect)
+    monkeypatch.setattr("alice_ctf.executor.shutil.which", lambda _: "/mock/docker")
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", inspect)
     identity = DockerExecutor().persistence_identity()
     assert identity["image_id"] == "sha256:image"
     assert identity["image_context_hash"] == "recipe"

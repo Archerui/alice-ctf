@@ -9,10 +9,10 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-import ai_ctfer.cli as cli
-from ai_ctfer.logger import RunLogger
-from ai_ctfer.loop import SolveResult
-from ai_ctfer.schema import Challenge
+import alice_ctf.cli as cli
+from alice_ctf.logger import RunLogger
+from alice_ctf.loop import SolveResult
+from alice_ctf.schema import Challenge
 
 
 runner = CliRunner()
@@ -20,7 +20,7 @@ runner = CliRunner()
 
 @pytest.fixture
 def loops(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     calls = []
     monkeypatch.setattr(cli, "create_llm_client", lambda _config: object())
 
@@ -106,7 +106,7 @@ def test_fake_response_reaches_every_team_role(tmp_path: Path, loops, monkeypatc
 
 @pytest.fixture
 def team_run(tmp_path: Path, loops, monkeypatch):
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "saved-team"
+    run_dir = tmp_path / ".alice" / "runs" / "saved-team"
     run_dir.mkdir(parents=True)
     (run_dir / "manifest.json").write_text("{}", encoding="utf-8")
     (run_dir / "checkpoints.sqlite").touch()
@@ -215,7 +215,7 @@ def test_child_progress_identifies_its_role_and_task_without_changing_single_age
 @pytest.fixture
 def offline_team(tmp_path: Path, monkeypatch):
     """Exercise the real CLI, team graph and saved manifest without Docker/API calls."""
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(cli.DockerExecutor, "ensure_image", lambda _self: None)
     monkeypatch.setattr(
         cli.DockerExecutor,
@@ -236,7 +236,7 @@ def test_real_team_cli_completed_run_resumes_without_model_or_new_run(offline_te
 
     assert started.exit_code == 1, started.output
     assert "Finished with status: give_up" in started.output
-    run_dir, = (offline_team / ".ai-ctfer" / "runs").iterdir()
+    run_dir, = (offline_team / ".alice" / "runs").iterdir()
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["team_config"]["workers"] == 3
     assert (run_dir / "checkpoints.sqlite").is_file()
@@ -259,7 +259,7 @@ def test_real_team_cli_resumes_interrupted_supervisor_in_original_run(offline_te
 
     assert interrupted.exit_code == 130, interrupted.output
     assert "Resume with:" in interrupted.output
-    run_dir, = (offline_team / ".ai-ctfer" / "runs").iterdir()
+    run_dir, = (offline_team / ".alice" / "runs").iterdir()
     original_manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
 
     monkeypatch.setattr(cli, "create_llm_client", lambda _config: pytest.fail("Must remain offline"))

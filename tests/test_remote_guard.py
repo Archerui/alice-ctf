@@ -1,5 +1,5 @@
-from ai_ctfer.remote_guard import check_remote_guard, extract_network_targets
-from ai_ctfer.schema import Remote
+from alice_ctf.remote_guard import check_remote_guard, extract_network_targets
+from alice_ctf.schema import Remote
 
 
 def test_extract_network_targets_from_url_and_nc() -> None:

@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai_ctfer.executor import (
+from alice_ctf.executor import (
     DockerExecutor,
     SANDBOX_HASH_LABEL,
     docker_network_mode,
     sandbox_context_hash,
     truncate_text,
 )
-from ai_ctfer.schema import Remote
+from alice_ctf.schema import Remote
 
 
 def test_truncate_text_marks_long_output() -> None:
@@ -51,9 +51,9 @@ def test_docker_executor_runs_as_host_user(monkeypatch, tmp_path: Path) -> None:
 
         return Completed()
 
-    monkeypatch.setattr("ai_ctfer.executor.os.getuid", lambda: 1234)
-    monkeypatch.setattr("ai_ctfer.executor.os.getgid", lambda: 5678)
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.os.getuid", lambda: 1234)
+    monkeypatch.setattr("alice_ctf.executor.os.getgid", lambda: 5678)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
 
     executor = DockerExecutor()
     executor.ensure_image = fake_ensure_image
@@ -71,7 +71,7 @@ def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, netw
         commands.append(command)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     executor = DockerExecutor(network_mode=network_mode)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     executor.run("true", tmp_path, Remote(host="chall.test", port=31337), 1, 1000)
@@ -102,7 +102,7 @@ def test_docker_build_output_is_captured(monkeypatch) -> None:
             return Completed(0)
         return Completed(0)
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
 
     executor = DockerExecutor()
@@ -139,7 +139,7 @@ def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, tim
             raise subprocess.TimeoutExpired(command, 1, output=stdout.encode(), stderr=stderr.encode())
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=stderr)
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     executor = DockerExecutor()
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     result = executor.run("example", tmp_path, Remote(), 1, 100)
@@ -176,7 +176,7 @@ def test_command_container_is_reaped_on_every_exit(monkeypatch, tmp_path, outcom
         containers.remove(command[-1])
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     executor = DockerExecutor()
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     for _ in range(2):
@@ -196,7 +196,7 @@ def test_already_auto_removed_container_is_not_an_error(monkeypatch, tmp_path):
             return SimpleNamespace(returncode=1, stdout="", stderr="Error: No such container: " + command[-1])
         return SimpleNamespace(returncode=0, stdout="done", stderr="")
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     executor = DockerExecutor()
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     assert executor.run("true", tmp_path, Remote(), 1, 1000).stdout == "done"
@@ -211,18 +211,18 @@ def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_p
             raise KeyboardInterrupt()
         return SimpleNamespace(returncode=0, stdout="done", stderr="")
 
-    monkeypatch.setattr("ai_ctfer.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
     executor = DockerExecutor()
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     if interrupted:
         with pytest.raises(KeyboardInterrupt) as error:
             executor.run("true", tmp_path, Remote(), 1, 1000)
-        assert "ai-ctfer-command-" in error.value.__notes__[0]
+        assert "alice-command-" in error.value.__notes__[0]
         assert "Cannot clean up sandbox" in caplog.text
     else:
         # An exception being handled by the caller must not hide this failure.
         try:
             raise ValueError("unrelated caller exception")
         except ValueError:
-            with pytest.raises(RuntimeError, match="Cannot clean up sandbox container ai-ctfer-command-"):
+            with pytest.raises(RuntimeError, match="Cannot clean up sandbox container alice-command-"):
                 executor.run("true", tmp_path, Remote(), 1, 1000)

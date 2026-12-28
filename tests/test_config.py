@@ -1,4 +1,4 @@
-from ai_ctfer.config import AppConfig, load_config, normalize_language, save_config
+from alice_ctf.config import AppConfig, load_config, normalize_language, save_config
 
 
 def test_normalize_language_aliases() -> None:

@@ -1,8 +1,9 @@
-# AI-CTFer
+# A.L.I.C.E.
 
-`AI-CTFer` solves individual CTF challenges using DeepSeek or OpenAI models
-and a Docker sandbox. It supports resumable runs, local memory and knowledge
-retrieval, and optional multi-agent collaboration.
+**A.L.I.C.E.** (*Autonomous LLM Investigation & CTF Engine*, CLI: `alice`) solves
+individual CTF challenges using DeepSeek or OpenAI models and a Docker sandbox.
+It supports resumable runs, local memory and knowledge retrieval, and optional
+multi-agent collaboration.
 
 ## Quick Start
 
@@ -17,7 +18,7 @@ bash scripts/install_cli.sh
 ```
 
 The installer reuses or creates the project's shared `.venv` and adds an
-`ai-ctfer` launcher to `~/.local/bin`. No `source .venv/bin/activate` is needed
+`alice` launcher to `~/.local/bin`. No `source .venv/bin/activate` is needed
 when using that launcher. If PATH needs adjusting, the installer prints the
 line to use; it does not edit your shell configuration. An existing unrelated
 command at the destination is preserved. Use `--bin-dir PATH` to choose another
@@ -28,37 +29,37 @@ Then enter any challenge directory:
 
 ```bash
 cd /path/to/challenge
-ai-ctfer i                 # Create challenge.yml if needed, then edit it.
-ai-ctfer s                 # Start a new solve in this directory.
-ai-ctfer r                 # Resume this challenge's latest run.
+alice i                 # Create challenge.yml if needed, then edit it.
+alice s                 # Start a new solve in this directory.
+alice r                 # Resume this challenge's latest run.
 ```
 
 Full command names remain available: `init`, `solve`, `resume`, and `clean`
 (short aliases: `i`, `s`, `r`, `c`). To work from another directory, use
-`ai-ctfer s /path/to/challenge` or `ai-ctfer r /path/to/challenge`.
+`alice s /path/to/challenge` or `alice r /path/to/challenge`.
 
 To use multiple agents for one challenge:
 
 ```bash
-ai-ctfer s --multi-agent              # Supervisor + up to 2 Solvers + Verifier.
-ai-ctfer s --workers 4                # Enable team mode with up to 4 Solvers.
-ai-ctfer s --workers 1                # One Solver at a time, with a Verifier.
-ai-ctfer r                            # Restores the saved single/team mode.
+alice s --multi-agent              # Supervisor + up to 2 Solvers + Verifier.
+alice s --workers 4                # Enable team mode with up to 4 Solvers.
+alice s --workers 1                # One Solver at a time, with a Verifier.
+alice r                            # Restores the saved single/team mode.
 ```
 
 `--workers N` also enables team mode; `N` ranges from 1 to 4. The default
-`ai-ctfer s` keeps the existing single-agent workflow. See
+`alice s` keeps the existing single-agent workflow. See
 [Multi-Agent Collaboration](#multi-agent-collaboration) for task isolation,
 verification, and recovery behavior.
 
-For a checkout that already has its dependencies in `.venv`, `./ai-ctfer --help`
+For a checkout that already has its dependencies in `.venv`, `./alice --help`
 also works directly from the repository root without installation into PATH.
 Developer installation with `python -m pip install -e ".[dev]"` is still supported.
 
 Set `DEEPSEEK_API_KEY` for `model.name: deepseek`, or `OPENAI_API_KEY` for
 `model.name: gpt`, before solving real challenges.
 
-The normal workflow is to install this CLI once, then run `ai-ctfer s`
+The normal workflow is to install this CLI once, then run `alice s`
 inside a challenge directory containing only that challenge's attachments and
 optional `challenge.yml`.
 
@@ -69,7 +70,7 @@ name: example-challenge
 # category options: pwn, rev, crypto, web, forensics, misc, unknown
 category: crypto
 # Paste statement, flag format, remote endpoints, hints, and notes here.
-# Keep description lines indented. ai-ctfer attempts to repair malformed YAML,
+# Keep description lines indented. alice attempts to repair malformed YAML,
 # but cannot identify every unindented line that is also valid YAML syntax.
 description: |-
   Paste the challenge text here.
@@ -166,7 +167,7 @@ in the run directory.
 When a challenge is solved, the CLI prints the flag first, then writes
 `writeup.md` and a solve/replay script such as `solve.py` or `solve.sage` into
 the challenge directory. The writeup includes the elapsed solve time. Their
-language follows `ai-ctfer language`.
+language follows `alice language`.
 
 Single-agent export selects a script from commands that successfully produced
 the accepted flag, including names such as `solve_flag.py`. If the recorded
@@ -177,15 +178,15 @@ keep the run workspace for reproduction.
 Cleanup examples:
 
 ```bash
-ai-ctfer clean .                 # default: --all
-ai-ctfer clean . --runs          # only remove .ai-ctfer and ai-ctfer-notes.md
-ai-ctfer clean . --image         # only remove ai-ctfer-sandbox:latest
-ai-ctfer clean . --docker-cache  # only prune Docker build cache
+alice clean .                 # default: --all
+alice clean . --runs          # only remove .alice and alice-notes.md
+alice clean . --image         # only remove alice-sandbox:latest
+alice clean . --docker-cache  # only prune Docker build cache
 ```
 
 Cleanup does not remove `writeup.md` or generated solve scripts in the challenge
 directory. `--runs` removes all saved parent/child runs and memory archives under
-`.ai-ctfer`. `--docker-cache` runs `docker builder prune -f` on the current Docker
+`.alice`. `--docker-cache` runs `docker builder prune -f` on the current Docker
 builder, so it can remove unused build cache from other projects too. Default
 `clean` and `--all` include this cache cleanup.
 
@@ -199,7 +200,7 @@ active containers automatically. Do not start a new solve concurrently with clea
 Agents can run sandbox commands, inspect and edit workspace files, retrieve
 saved output, and use memory and knowledge tools automatically.
 
-Runs are saved under `<challenge>/.ai-ctfer/runs/<run>/`. Inspect `plan.md`,
+Runs are saved under `<challenge>/.alice/runs/<run>/`. Inspect `plan.md`,
 `state.json`, `tools.jsonl`, and `artifacts/` for plans, progress, tool calls,
 and output. Team workers keep their own logs and workspaces under
 `agents/<task-id>/run/`. Keep the whole run directory for recovery:
@@ -208,7 +209,7 @@ and output. Team workers keep their own logs and workspaces under
 ## Memory, Skills, and Cases
 
 Memory and local Skill/Case retrieval are enabled automatically. Read
-`ai-ctfer-notes.md` in the challenge directory for exported notes. Later
+`alice-notes.md` in the challenge directory for exported notes. Later
 single-agent runs reuse matching task memory; changed remote settings mark
 remote-dependent observations stale. Recheck remote facts after service resets,
 which cannot be detected from an unchanged address.
@@ -217,7 +218,7 @@ Team workers keep private memory. Resuming the parent restores it, but a new
 team run does not automatically reuse earlier workers' private memory.
 
 Skills provide reusable workflows; Cases provide method examples, not answers
-to the current challenge. See the [knowledge library guide](src/ai_ctfer/knowledge/README.md)
+to the current challenge. See the [knowledge library guide](src/alice_ctf/knowledge/README.md)
 to add or maintain either. Successful runs emit `case_draft.yaml` in the run
 directory for manual review; drafts are not automatically published as verified
 Cases.
@@ -227,16 +228,16 @@ Cases.
 Resume the latest run from the challenge directory, or select a challenge:
 
 ```bash
-ai-ctfer r
-ai-ctfer r /path/to/challenge
+alice r
+alice r /path/to/challenge
 ```
 
 To select an older run, use its path, directory name, or `run_id`:
 
 ```bash
-ai-ctfer resume /path/to/challenge/.ai-ctfer/runs/20261021_120000
-ai-ctfer resume 20261021_120000 --workdir /path/to/challenge
-ai-ctfer resume <run_id> --workdir /path/to/challenge
+alice resume /path/to/challenge/.alice/runs/20261021_120000
+alice resume 20261021_120000 --workdir /path/to/challenge
+alice resume <run_id> --workdir /path/to/challenge
 ```
 
 Resume restores the saved model, limits, language, planning settings, and
@@ -269,7 +270,7 @@ require manual cleanup.
 
 ## Multi-Agent Collaboration
 
-Enable team mode with `ai-ctfer s --multi-agent` or `ai-ctfer s --workers N`.
+Enable team mode with `alice s --multi-agent` or `alice s --workers N`.
 A Supervisor assigns subproblems to isolated Solvers, merges their findings,
 and asks an independent Verifier to check candidate solutions.
 
@@ -279,7 +280,7 @@ and asks an independent Verifier to check candidate solutions.
 | `--max-steps` / `limits.max_steps` | Solving step budget. | Supervisor decision budget; subtasks have separate budgets. |
 | `--planning-steps` | Initial planning budget. | No separate planning phase; the Supervisor maintains the plan. |
 | `--model` / `model.name` | Solver model configuration. | Same model configuration for all roles. |
-| `ai-ctfer r` | Resume the saved run. | Resume the parent and its children; no team flag needed. |
+| `alice r` | Resume the saved run. | Resume the parent and its children; no team flag needed. |
 
 `--workers` counts Solvers only. Solver subtasks default to 12 steps and a
 300-second soft deadline per execution attempt, assigned by the Supervisor.
@@ -318,14 +319,14 @@ After installing Docker, check CLI dependencies, credentials, and Docker daemon
 access:
 
 ```bash
-ai-ctfer doctor --strict
+alice doctor --strict
 ```
 
 `doctor` does not build the sandbox image, run a container, or call the model.
 Its strict mode also requires at least one configured provider's API-key
 environment variable to be set; that does not validate the key or guarantee it
 belongs to the provider selected for a particular challenge. To exercise the
-sandbox without an API key, use `ai-ctfer smoke --fake-llm` after Docker is ready.
+sandbox without an API key, use `alice smoke --fake-llm` after Docker is ready.
 
 Single-agent commands have network access enabled for both remote and
 no-remote challenges. In team mode, subtasks declared local use Docker's
@@ -346,7 +347,7 @@ Then run the offline regression suite:
 
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-AI_CTFER_CONFIG_DIR="$PWD/.pytest-tmp-config" \
+ALICE_CONFIG_DIR="$PWD/.pytest-tmp-config" \
 .venv/bin/python -m pytest tests --basetemp=.pytest-tmp-tests -q
 ```
 
@@ -358,13 +359,13 @@ require API keys or Docker.
 After Docker is available, run a free fake-LLM smoke test:
 
 ```bash
-ai-ctfer smoke --fake-llm
+alice smoke --fake-llm
 ```
 
 To exercise a real model and the sandbox on the generated smoke challenge:
 
 ```bash
-ai-ctfer smoke --real-llm
+alice smoke --real-llm
 ```
 
 Smoke tests create a temporary challenge and do not read the current directory's
@@ -378,7 +379,7 @@ These smoke commands check the single-agent sandbox/model path.
 
 ### Why does Docker say permission denied?
 
-`ai-ctfer` uses the current user to run Docker. It does not use `sudo` or do
+`alice` uses the current user to run Docker. It does not use `sudo` or do
 any privilege escalation internally. If this fails:
 
 ```bash
@@ -387,11 +388,11 @@ docker run --rm hello-world
 
 then Docker-backed commands will fail too, including:
 
-- `ai-ctfer solve .`
-- `ai-ctfer smoke --fake-llm`
-- `ai-ctfer clean . --image`
-- `ai-ctfer clean . --docker-cache`
-- `ai-ctfer clean . --all`
+- `alice solve .`
+- `alice smoke --fake-llm`
+- `alice clean . --image`
+- `alice clean . --docker-cache`
+- `alice clean . --all`
 
 `clean --runs` also needs Docker access when Docker is installed, so it can
 check whether containers still use the saved workspace. If Docker is not
@@ -410,13 +411,13 @@ If `newgrp docker` does not refresh the session cleanly, log out and log back
 in, then rerun:
 
 ```bash
-ai-ctfer doctor --strict
+alice doctor --strict
 ```
 
-Running `sudo ai-ctfer solve .` can work, but it is not recommended because
+Running `sudo alice solve .` can work, but it is not recommended because
 generated files may become owned by `root`.
 
-### Why does `clean` fail with `unable to delete ai-ctfer-sandbox:latest`?
+### Why does `clean` fail with `unable to delete alice-sandbox:latest`?
 
 This means Docker still has a container that references the sandbox image. The
 container may be stopped, but Docker still keeps the image locked until that
@@ -425,15 +426,15 @@ container is removed.
 Check which containers are using the image:
 
 ```bash
-docker ps -a --filter ancestor=ai-ctfer-sandbox:latest
+docker ps -a --filter ancestor=alice-sandbox:latest
 ```
 
-If the listed containers are old `ai-ctfer` sandbox containers and you do not
+If the listed containers are old `alice` sandbox containers and you do not
 need them anymore, remove them and rerun image cleanup:
 
 ```bash
 docker rm -f <container-id>
-ai-ctfer clean . --image
+alice clean . --image
 ```
 
 When using default `clean`, `--all`, or explicitly combining `--runs` with
@@ -441,4 +442,4 @@ When using default `clean`, `--all`, or explicitly combining `--runs` with
 cleanup before any deletion. After that check, local run cleanup happens before
 image removal; other containers using the image may still block image removal,
 and that error does not undo local cleanup. With `--image` alone, run logs and
-`ai-ctfer-notes.md` are left in place.
+`alice-notes.md` are left in place.

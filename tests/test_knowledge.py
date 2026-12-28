@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ai_ctfer.knowledge import KnowledgeStore, tokenize
+from alice_ctf.knowledge import KnowledgeStore, tokenize
 
 
 def write_skill(library: Path, name: str = "crypto", **overrides) -> Path:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_ctfer.artifact_store import ArtifactIntegrityError, ArtifactStore
+from alice_ctf.artifact_store import ArtifactIntegrityError, ArtifactStore
 
 
 def test_round_trip_preserves_complete_utf8_output(tmp_path: Path) -> None:

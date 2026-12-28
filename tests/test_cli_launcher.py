@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 def checkout(tmp_path: Path) -> Path:
     project = tmp_path / "project with spaces"
     (project / "scripts").mkdir(parents=True)
-    for relative in ("ai-ctfer", "scripts/install_cli.sh"):
+    for relative in ("alice", "scripts/install_cli.sh"):
         shutil.copy2(PROJECT_ROOT / relative, project / relative)
     return project
 
@@ -37,7 +37,7 @@ def fake_python(path: Path) -> None:
         "    shutil.copy2(__file__, target)\n"
         "if args[:1] == ['-c'] and os.environ.get('FAKE_PYTHON_TOO_OLD'):\n"
         "    sys.exit(1)\n"
-        "if args[:2] == ['-m', 'ai_ctfer']:\n"
+        "if args[:2] == ['-m', 'alice_ctf']:\n"
         "    sys.exit(int(os.environ.get('FAKE_PYTHON_EXIT', '0')))\n",
         encoding="utf-8",
     )
@@ -69,14 +69,14 @@ def test_launcher_preserves_cwd_arguments_and_exit_status(checkout: Path, tmp_pa
     env = environment(tmp_path)
     env["FAKE_PYTHON_EXIT"] = "7"
     result = subprocess.run(
-        [str(checkout / "ai-ctfer"), "solve", "a challenge", "--description", "$(literal)"],
+        [str(checkout / "alice"), "solve", "a challenge", "--description", "$(literal)"],
         cwd=tmp_path,
         env=env,
         check=False,
     )
     assert result.returncode == 7
     assert records(env) == [{
-        "args": ["-m", "ai_ctfer", "solve", "a challenge", "--description", "$(literal)"],
+        "args": ["-m", "alice_ctf", "solve", "a challenge", "--description", "$(literal)"],
         "cwd": str(tmp_path),
     }]
 
@@ -85,18 +85,18 @@ def test_launcher_follows_relative_symlink_chain(checkout: Path, tmp_path: Path)
     fake_python(checkout / ".venv/bin/python")
     bin_dir = tmp_path / "user bin"
     bin_dir.mkdir()
-    (bin_dir / "intermediate").symlink_to(os.path.relpath(checkout / "ai-ctfer", bin_dir))
-    (bin_dir / "ai-ctfer").symlink_to("intermediate")
+    (bin_dir / "intermediate").symlink_to(os.path.relpath(checkout / "alice", bin_dir))
+    (bin_dir / "alice").symlink_to("intermediate")
     env = environment(tmp_path)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    result = subprocess.run(["ai-ctfer", "resume", "."], cwd=tmp_path, env=env, check=False)
+    result = subprocess.run(["alice", "resume", "."], cwd=tmp_path, env=env, check=False)
     assert result.returncode == 0
-    assert records(env)[0] == {"args": ["-m", "ai_ctfer", "resume", "."], "cwd": str(tmp_path)}
+    assert records(env)[0] == {"args": ["-m", "alice_ctf", "resume", "."], "cwd": str(tmp_path)}
 
 
 def test_launcher_missing_environment_explains_setup(checkout: Path, tmp_path: Path) -> None:
     result = subprocess.run(
-        [str(checkout / "ai-ctfer"), "--help"], cwd=tmp_path, capture_output=True, text=True, check=False,
+        [str(checkout / "alice"), "--help"], cwd=tmp_path, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 1
     assert "environment is missing" in result.stderr
@@ -113,7 +113,7 @@ def test_installer_reuses_environment_and_is_idempotent(checkout: Path, tmp_path
         assert result.returncode == 0, result.stderr
         assert 'export PATH=' in result.stdout
         assert result.stdout.count('export PATH=') == 1
-    assert (bin_dir / "ai-ctfer").resolve() == checkout / "ai-ctfer"
+    assert (bin_dir / "alice").resolve() == checkout / "alice"
     assert [item["args"] for item in records(env)] == [
         ["-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 13) else 1)"],
         ["-m", "pip", "install", "-e", str(checkout)],
@@ -127,7 +127,7 @@ def test_installer_creates_one_project_environment(checkout: Path, tmp_path: Pat
     result = run_installer(checkout, env, "--bin-dir", "commands", "--python", str(bootstrap))
     assert result.returncode == 0, result.stderr
     assert (checkout / ".venv/bin/python").is_file()
-    assert (tmp_path / "commands/ai-ctfer").resolve() == checkout / "ai-ctfer"
+    assert (tmp_path / "commands/alice").resolve() == checkout / "alice"
     calls = [item["args"] for item in records(env)]
     assert ["-m", "venv", str(checkout / ".venv")] in calls
     assert calls[-1] == ["-m", "pip", "install", "-e", str(checkout)]
@@ -138,7 +138,7 @@ def test_installer_refuses_unrelated_command(checkout: Path, tmp_path: Path, kin
     fake_python(checkout / ".venv/bin/python")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    command = bin_dir / "ai-ctfer"
+    command = bin_dir / "alice"
     if kind == "file":
         command.write_text("existing command")
     else:
@@ -192,7 +192,7 @@ def test_installer_reports_command_shadowed_earlier_on_path(checkout: Path, tmp_
     fake_python(checkout / ".venv/bin/python")
     old_bin = tmp_path / "old environment" / "bin"
     old_bin.mkdir(parents=True)
-    old_command = old_bin / "ai-ctfer"
+    old_command = old_bin / "alice"
     old_command.write_text("#!/usr/bin/env bash\nexit 7\n")
     old_command.chmod(0o755)
     bin_dir = tmp_path / "bin"
@@ -203,9 +203,9 @@ def test_installer_reports_command_shadowed_earlier_on_path(checkout: Path, tmp_
     assert f"currently takes precedence: {old_command}" in result.stdout
     assert f'export PATH={bin_dir}:"$PATH"' in result.stdout
     assert "hash -r" in result.stdout
-    assert "ai-ctfer s\n  ai-ctfer r" in result.stdout
+    assert "alice s\n  alice r" in result.stdout
     assert old_command.read_text() == "#!/usr/bin/env bash\nexit 7\n"
-    assert (bin_dir / "ai-ctfer").resolve() == checkout / "ai-ctfer"
+    assert (bin_dir / "alice").resolve() == checkout / "alice"
 
 
 def test_installer_help_and_unknown_options_do_not_install(checkout: Path, tmp_path: Path) -> None:

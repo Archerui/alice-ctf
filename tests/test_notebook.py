@@ -1,14 +1,14 @@
 from pathlib import Path
 
-from ai_ctfer.notebook import Notebook
-from ai_ctfer.schema import Category, Challenge
+from alice_ctf.notebook import Notebook
+from alice_ctf.schema import Category, Challenge
 
 
 def test_notebook_preserves_old_target_and_appends_change_notice(tmp_path: Path) -> None:
-    note = tmp_path / "ai-ctfer-notes.md"
+    note = tmp_path / "alice-notes.md"
     note.write_text(
-        "# ai-ctfer notes\n\n"
-        '<!-- ai-ctfer-current-targets: ["old-env.example"] -->\n\n'
+        "# alice notes\n\n"
+        '<!-- alice-current-targets: ["old-env.example"] -->\n\n'
         "Tried http://old-env.example/ and old-env.example/login.\n",
         encoding="utf-8",
     )
@@ -39,16 +39,16 @@ def test_notebook_records_command_result(tmp_path: Path) -> None:
 
     notebook.start_run("unit")
 
-    content = (tmp_path / "ai-ctfer-notes.md").read_text(encoding="utf-8")
+    content = (tmp_path / "alice-notes.md").read_text(encoding="utf-8")
     assert "Run unit" in content
     assert "target.example" in content
 
 
 def test_notebook_prompt_prefers_recent_tail_when_large(tmp_path: Path) -> None:
-    note = tmp_path / "ai-ctfer-notes.md"
+    note = tmp_path / "alice-notes.md"
     note.write_text(
-        "# ai-ctfer notes\n\n"
-        '<!-- ai-ctfer-current-targets: ["target.example"] -->\n\n'
+        "# alice notes\n\n"
+        '<!-- alice-current-targets: ["target.example"] -->\n\n'
         + ("old source-reading loop\n" * 1000)
         + "recent useful conclusion: write solve.py now\n",
         encoding="utf-8",
@@ -67,7 +67,7 @@ def test_notebook_prompt_prefers_recent_tail_when_large(tmp_path: Path) -> None:
 
 
 def test_notebook_structured_memory_is_replaceable_view_with_evidence(tmp_path: Path) -> None:
-    from ai_ctfer.memory import MemoryManager
+    from alice_ctf.memory import MemoryManager
 
     notebook = Notebook.load(tmp_path, Challenge(name="notes"), "en")
     notebook.start_run("run-a")
@@ -77,7 +77,7 @@ def test_notebook_structured_memory_is_replaceable_view_with_evidence(tmp_path: 
     memory.revise(item.id, call_id="revise", reason="Probe disproved this", status="rejected")
     notebook.sync_memory(memory.items)
     content = notebook.path.read_text()
-    assert content.count("<!-- ai-ctfer-structured-memory:start -->") == 1
+    assert content.count("<!-- alice-structured-memory:start -->") == 1
     assert "hypothesis / rejected" in content
     assert "Earlier revisions" in content
     assert '"call_id": "probe"' in content

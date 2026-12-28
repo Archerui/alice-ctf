@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from ai_ctfer.schema import Category, Challenge, LLMConfig, Remote, load_challenge
-from ai_ctfer import model_interface
+from alice_ctf.schema import Category, Challenge, LLMConfig, Remote, load_challenge
+from alice_ctf import model_interface
 
 
 def test_load_challenge_defaults_to_workdir_name(tmp_path: Path) -> None:

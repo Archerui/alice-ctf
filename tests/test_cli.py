@@ -2,18 +2,18 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-import ai_ctfer.clean as clean_module
-from ai_ctfer.cli import _command_summary, _llm_key_status, app
-from ai_ctfer.loop import DEFAULT_PLANNING_STEPS
-from ai_ctfer.model_interface import default_model_provider, model_names_help
-from ai_ctfer.executor import CommandResult
+import alice_ctf.clean as clean_module
+from alice_ctf.cli import _command_summary, _llm_key_status, app
+from alice_ctf.loop import DEFAULT_PLANNING_STEPS
+from alice_ctf.model_interface import default_model_provider, model_names_help
+from alice_ctf.executor import CommandResult
 
 
 runner = CliRunner()
 
 
 def test_cli_init_writes_challenge_yml(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     result = runner.invoke(app, ["init", str(tmp_path)])
 
     assert result.exit_code == 0
@@ -29,12 +29,12 @@ def test_cli_init_writes_challenge_yml(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_cli_doctor_runs_without_strict_failure(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setattr("ai_ctfer.cli.shutil.which", lambda _name: None)
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr("alice_ctf.cli.shutil.which", lambda _name: None)
     result = runner.invoke(app, ["doctor"])
 
     assert result.exit_code == 0
-    assert "ai-ctfer doctor" in result.output
+    assert "alice doctor" in result.output
 
 
 def test_llm_key_status_accepts_openai_only() -> None:
@@ -42,7 +42,7 @@ def test_llm_key_status_accepts_openai_only() -> None:
 
 
 def test_cli_language_persists(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
 
     result = runner.invoke(app, ["language", "中文"])
 
@@ -57,14 +57,14 @@ def test_cli_language_persists(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_cli_solve_with_fake_flag(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setattr("ai_ctfer.cli.DockerExecutor.ensure_image", lambda _self: None)
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr("alice_ctf.cli.DockerExecutor.ensure_image", lambda _self: None)
     monkeypatch.setattr(
-        "ai_ctfer.cli.DockerExecutor.persistence_identity",
+        "alice_ctf.cli.DockerExecutor.persistence_identity",
         lambda _self: {"image_id": "fake-cli-image", "image_context_hash": "fake-cli-context"},
     )
     monkeypatch.setattr(
-        "ai_ctfer.cli.DockerExecutor.run",
+        "alice_ctf.cli.DockerExecutor.run",
         lambda _self, command, *_args: CommandResult(
             command=command, exit_code=0, stdout="flag{unit_test}\n", stderr="", duration_sec=0.01,
         ),
@@ -84,30 +84,30 @@ def test_cli_solve_with_fake_flag(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 0
     assert "flag{unit_test}" in result.output
     assert "Elapsed:" in result.output
-    assert (tmp_path / ".ai-ctfer").exists()
+    assert (tmp_path / ".alice").exists()
     assert (tmp_path / "writeup.md").exists()
     assert (tmp_path / "solve.py").exists()
 
 
 def test_cli_clean_runs_keeps_writeup_and_solve(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
-    (tmp_path / ".ai-ctfer" / "runs" / "unit").mkdir(parents=True)
-    (tmp_path / "ai-ctfer-notes.md").write_text("intermediate notes\n", encoding="utf-8")
+    (tmp_path / ".alice" / "runs" / "unit").mkdir(parents=True)
+    (tmp_path / "alice-notes.md").write_text("intermediate notes\n", encoding="utf-8")
     (tmp_path / "writeup.md").write_text("keep\n", encoding="utf-8")
     (tmp_path / "solve.py").write_text("print('keep')\n", encoding="utf-8")
 
     result = runner.invoke(app, ["clean", str(tmp_path), "--runs"])
 
     assert result.exit_code == 0
-    assert not (tmp_path / ".ai-ctfer").exists()
-    assert not (tmp_path / "ai-ctfer-notes.md").exists()
+    assert not (tmp_path / ".alice").exists()
+    assert not (tmp_path / "alice-notes.md").exists()
     assert (tmp_path / "writeup.md").exists()
     assert (tmp_path / "solve.py").exists()
 
 
 def test_cli_clean_defaults_to_all_targets(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
     docker_commands: list[list[str]] = []
 
@@ -116,24 +116,24 @@ def test_cli_clean_defaults_to_all_targets(tmp_path: Path, monkeypatch) -> None:
         result.messages.append(" ".join(command))
 
     monkeypatch.setattr(clean_module, "run_docker_cleanup", fake_docker_cleanup)
-    (tmp_path / ".ai-ctfer" / "runs" / "unit").mkdir(parents=True)
-    (tmp_path / "ai-ctfer-notes.md").write_text("intermediate notes\n", encoding="utf-8")
+    (tmp_path / ".alice" / "runs" / "unit").mkdir(parents=True)
+    (tmp_path / "alice-notes.md").write_text("intermediate notes\n", encoding="utf-8")
     (tmp_path / "writeup.md").write_text("keep\n", encoding="utf-8")
     (tmp_path / "solve.py").write_text("print('keep')\n", encoding="utf-8")
 
     result = runner.invoke(app, ["clean", str(tmp_path)])
 
     assert result.exit_code == 0
-    assert not (tmp_path / ".ai-ctfer").exists()
-    assert not (tmp_path / "ai-ctfer-notes.md").exists()
+    assert not (tmp_path / ".alice").exists()
+    assert not (tmp_path / "alice-notes.md").exists()
     assert (tmp_path / "writeup.md").exists()
     assert (tmp_path / "solve.py").exists()
-    assert ["docker", "rmi", "ai-ctfer-sandbox:latest"] in docker_commands
+    assert ["docker", "rmi", "alice-sandbox:latest"] in docker_commands
     assert ["docker", "builder", "prune", "-f"] in docker_commands
 
 
 def test_cli_short_aliases(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_CTFER_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(clean_module, "_active_run_containers", lambda _runs_dir: [])
 
     result = runner.invoke(app, ["i", str(tmp_path)])
@@ -144,12 +144,12 @@ def test_cli_short_aliases(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 0
     assert "--max-steps" in result.output
 
-    (tmp_path / ".ai-ctfer" / "runs" / "unit").mkdir(parents=True)
-    (tmp_path / "ai-ctfer-notes.md").write_text("intermediate notes\n", encoding="utf-8")
+    (tmp_path / ".alice" / "runs" / "unit").mkdir(parents=True)
+    (tmp_path / "alice-notes.md").write_text("intermediate notes\n", encoding="utf-8")
     result = runner.invoke(app, ["c", str(tmp_path), "--runs"])
     assert result.exit_code == 0
-    assert not (tmp_path / ".ai-ctfer").exists()
-    assert not (tmp_path / "ai-ctfer-notes.md").exists()
+    assert not (tmp_path / ".alice").exists()
+    assert not (tmp_path / "alice-notes.md").exists()
 
 
 def test_command_summary_hides_exact_commands() -> None:

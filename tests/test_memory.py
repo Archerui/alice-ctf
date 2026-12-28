@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ai_ctfer.artifact_store import ArtifactStore
-from ai_ctfer.memory import EvidenceRef, MemoryArchive, MemoryManager
-from ai_ctfer.tool_protocol import ToolCall, ToolError, ToolResult
+from alice_ctf.artifact_store import ArtifactStore
+from alice_ctf.memory import EvidenceRef, MemoryArchive, MemoryManager
+from alice_ctf.tool_protocol import ToolCall, ToolError, ToolResult
 
 
 def manager(**kwargs) -> MemoryManager:
@@ -119,7 +119,7 @@ def test_cross_challenge_memories_cannot_be_applied() -> None:
 def test_archive_environment_change_preserves_old_target_and_marks_stale(tmp_path: Path) -> None:
     memory = manager(known_calls=["curl"])
     item = memory.record(call_id="record", kind="fact", text="http://old.example/ returned 404", status="reported", evidence=[{"call_id": "curl"}])
-    archive = MemoryArchive(tmp_path / ".ai-ctfer" / "memory.json")
+    archive = MemoryArchive(tmp_path / ".alice" / "memory.json")
     archive.merge(memory.items)
     imported = archive.load(challenge_id="challenge-a", environment_id="env-b")
     assert len(imported) == 1

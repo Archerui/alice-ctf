@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.llm import StaticLLMClient
-from ai_ctfer.loop import AgentLoop
-from ai_ctfer.schema import Category, Challenge, Limits
+from alice_ctf.executor import CommandResult
+from alice_ctf.llm import StaticLLMClient
+from alice_ctf.loop import AgentLoop
+from alice_ctf.schema import Category, Challenge, Limits
 
 
 class FakeExecutor:
@@ -265,7 +265,7 @@ def test_loop_stops_on_base_target_404_environment_issue(tmp_path: Path) -> None
         language="zh",
     ).run()
 
-    notes = (tmp_path / "ai-ctfer-notes.md").read_text(encoding="utf-8")
+    notes = (tmp_path / "alice-notes.md").read_text(encoding="utf-8")
     assert result.status == "environment_error"
     assert "请检查或重启远程环境" in (result.reason or "")
     assert "环境异常" in notes

@@ -1,4 +1,4 @@
-# User-editable model provider configuration for ai-ctfer.
+# User-editable model provider configuration for A.L.I.C.E. (alice).
 #
 # Add or edit entries here to expose new values for:
 #

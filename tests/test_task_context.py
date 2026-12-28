@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.graph_runtime import GraphRuntime
-from ai_ctfer.logger import RunLogger
-from ai_ctfer.loop import AgentLoop
-from ai_ctfer.notebook import NOTEBOOK_FILENAME
-from ai_ctfer.schema import Category, Challenge, Limits
-from ai_ctfer.task_context import build_context
+from alice_ctf.executor import CommandResult
+from alice_ctf.graph_runtime import GraphRuntime
+from alice_ctf.logger import RunLogger
+from alice_ctf.loop import AgentLoop
+from alice_ctf.notebook import NOTEBOOK_FILENAME
+from alice_ctf.schema import Category, Challenge, Limits
+from alice_ctf.task_context import build_context
 
 
 FINISH = '{"action":"finish","status":"done","rationale":"Local checks finished."}'
@@ -124,7 +124,7 @@ def test_memory_commit_replays_ledger_without_duplicate_or_premature_archive(tmp
     monkeypatch.setattr(GraphRuntime, crash_node, crash)
     with pytest.raises(KeyboardInterrupt):
         loop.run()
-    archive = json.loads((tmp_path / ".ai-ctfer" / "memory.json").read_text())
+    archive = json.loads((tmp_path / ".alice" / "memory.json").read_text())
     assert archive["items"] == []
     monkeypatch.setattr(GraphRuntime, crash_node, original)
     resumed = make_loop(tmp_path, Model(FINISH), resume=loop.logger.run_dir)
@@ -136,7 +136,7 @@ def test_memory_commit_replays_ledger_without_duplicate_or_premature_archive(tmp
     assert resumed.run().status == "done"
     assert len(resumed.state.memory_items) == 1
     assert resumed.state.memory_items[0]["text"] == "Try RSA common factors"
-    archive = json.loads((tmp_path / ".ai-ctfer" / "memory.json").read_text())
+    archive = json.loads((tmp_path / ".alice" / "memory.json").read_text())
     assert len(archive["items"]) == 1
 
 

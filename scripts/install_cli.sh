@@ -7,7 +7,7 @@ usage() {
 Usage: bash scripts/install_cli.sh [--bin-dir PATH] [--python PYTHON]
 
 Reuse this project's .venv, or create it with Python 3.13 or newer, then
-install the project and link ai-ctfer into PATH (default: ~/.local/bin).
+install the project and link alice into PATH (default: ~/.local/bin).
 --python selects the interpreter used only when creating a new environment.
 This script does not change shell configuration or require sudo.
 EOF
@@ -48,10 +48,10 @@ while [[ -L "$script_path" ]]; do
     [[ "$script_path" = /* ]] || script_path="$script_dir/$script_path"
 done
 project_dir=$(cd -P -- "$(dirname -- "$script_path")/.." && pwd)
-launcher="$project_dir/ai-ctfer"
+launcher="$project_dir/alice"
 project_python="$project_dir/.venv/bin/python"
 [[ "$bin_dir" = /* ]] || bin_dir="$PWD/$bin_dir"
-command_path="$bin_dir/ai-ctfer"
+command_path="$bin_dir/alice"
 
 # Check first so a conflicting command is never overwritten, even on reinstall.
 if [[ -e "$command_path" || -L "$command_path" ]]; then
@@ -100,11 +100,11 @@ if [[ ! "$command_path" -ef "$launcher" ]]; then
 fi
 
 printf 'Installed: %s\n' "$command_path"
-printf 'Usage (inside a challenge directory):\n  ai-ctfer s\n  ai-ctfer r\n'
-resolved_command=$(command -v ai-ctfer || true)
+printf 'Usage (inside a challenge directory):\n  alice s\n  alice r\n'
+resolved_command=$(command -v alice || true)
 if [[ -z "$resolved_command" ]] || [[ ! "$resolved_command" -ef "$launcher" ]]; then
     if [[ -n "$resolved_command" ]]; then
-        printf '\nAnother ai-ctfer command currently takes precedence: %s\n' "$resolved_command"
+        printf '\nAnother alice command currently takes precedence: %s\n' "$resolved_command"
     fi
     printf '\nPrepend this directory to PATH (also save this line in your shell configuration for future terminals):\n'
     printf 'export PATH=%q:"$PATH"\n' "$bin_dir"

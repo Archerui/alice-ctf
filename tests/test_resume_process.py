@@ -15,15 +15,15 @@ import os
 from pathlib import Path
 import sys
 
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.logger import RunLogger
-from ai_ctfer.loop import AgentLoop
-from ai_ctfer.persistence import ExecutionLedger, UncertainToolExecution
-from ai_ctfer.schema import Challenge, Limits
+from alice_ctf.executor import CommandResult
+from alice_ctf.logger import RunLogger
+from alice_ctf.loop import AgentLoop
+from alice_ctf.persistence import ExecutionLedger, UncertainToolExecution
+from alice_ctf.schema import Challenge, Limits
 
 challenge_dir = Path(sys.argv[1])
 mode = sys.argv[2]
-run_dir = challenge_dir / ".ai-ctfer" / "runs" / "process-recovery"
+run_dir = challenge_dir / ".alice" / "runs" / "process-recovery"
 
 class FakeExecutor:
     def run(self, command, workdir, *args, **kwargs):
@@ -75,7 +75,7 @@ else:
 
 def run_worker(challenge_dir: Path, mode: str) -> subprocess.CompletedProcess:
     environment = dict(os.environ)
-    environment["AI_CTFER_CONFIG_DIR"] = str(challenge_dir / ".ai-ctfer" / "config")
+    environment["ALICE_CONFIG_DIR"] = str(challenge_dir / ".alice" / "config")
     return subprocess.run(
         [sys.executable, "-c", WORKER, str(challenge_dir), mode],
         capture_output=True,
@@ -96,7 +96,7 @@ def test_new_process_recovers_without_reexecuting_completed_tool(tmp_path: Path,
     assert resumed.returncode == 0, resumed.stderr
     assert json.loads(resumed.stdout)["status"] == "done"
 
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "process-recovery"
+    run_dir = tmp_path / ".alice" / "runs" / "process-recovery"
     assert (run_dir / "work" / "executions.txt").read_text() == "executed\n"
     state = json.loads((run_dir / "state.json").read_text())
     assert state["step"] == 2
@@ -113,5 +113,5 @@ def test_new_process_refuses_to_replay_unknown_external_effect(tmp_path: Path) -
     resumed = run_worker(tmp_path, "resume")
     assert resumed.returncode == 0, resumed.stderr
     assert json.loads(resumed.stdout)["status"] == "recovery_blocked"
-    run_dir = tmp_path / ".ai-ctfer" / "runs" / "process-recovery"
+    run_dir = tmp_path / ".alice" / "runs" / "process-recovery"
     assert (run_dir / "work" / "executions.txt").read_text() == "executed\n"

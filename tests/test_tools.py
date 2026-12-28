@@ -4,11 +4,11 @@ import os
 import pytest
 from pydantic import ValidationError
 
-from ai_ctfer.artifact_store import ArtifactStore
-from ai_ctfer.executor import CommandResult
-from ai_ctfer.schema import Remote
-from ai_ctfer.tool_protocol import ToolCall, ToolError, ToolResult
-from ai_ctfer.tools import MAX_FILE_BYTES, ToolRegistry
+from alice_ctf.artifact_store import ArtifactStore
+from alice_ctf.executor import CommandResult
+from alice_ctf.schema import Remote
+from alice_ctf.tool_protocol import ToolCall, ToolError, ToolResult
+from alice_ctf.tools import MAX_FILE_BYTES, ToolRegistry
 
 
 class FakeExecutor:
@@ -89,7 +89,7 @@ def test_write_requires_explicit_overwrite_and_publishes_new_artifact(registry):
     assert second.status == "success" and second.output["replaced"]
     assert registry.artifact_store.read_text(first.artifacts[0].artifact_id)["text"] == "first"
     assert registry.artifact_store.read_text(second.artifacts[0].artifact_id)["text"] == "second"
-    assert not list(registry.work_dir.glob(".ai-ctfer-write-*"))
+    assert not list(registry.work_dir.glob(".alice-write-*"))
 
 
 @pytest.mark.parametrize("path", ["../outside", "/etc/passwd", "/work/../../outside", "/worker/x", "a/../outside", "a\\outside"])
