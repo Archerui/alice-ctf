@@ -1,13 +1,13 @@
 id: "async-protocol-transcript"
-title: "方法示例：ACK 后还有消息的协议服务"
+title: "Method Example: Protocol Service with Messages After ACK"
 kind: "method_example"
 status: "unverified"
 version: 1
 category: "crypto"
-summary: "从现有协议密码段落提炼异步 transcript、权限检查和单连接生命周期流程；没有具体比赛服务或已恢复 secret。"
+summary: "Derives asynchronous transcript handling, authorization checks, and a single-connection lifecycle from the existing protocol guidance; no specific challenge service or recovered secret is provided."
 keywords:
   - "protocol"
-  - "异步"
+  - "asynchronous"
   - "ACK"
   - "MSGFROM"
   - "transcript"
@@ -17,23 +17,23 @@ keywords:
   - "sender"
   - "nonce"
 observed_features:
-  - "适用模式：有源码的文本协议服务会在可见 prompt 或 ACK 后继续发送重要消息。"
-  - "适用模式：release/decrypt/reveal 等操作依赖 sender、角色或状态机；命令可发送不代表具有权限。"
+  - "Applicable pattern: a text-protocol service with source code sends important messages after a visible prompt or ACK."
+  - "Applicable pattern: release/decrypt/reveal operations depend on sender, role, or state machine; sending a command does not establish authorization."
 prerequisites:
-  - "已识别消息格式、状态机、sender 检查及最终成功条件。"
-  - "可以在一次有界同步脚本中持续驱动包装器的 stdin/stdout 或题目指定连接。"
-key_insight: "保存完整的异步收发顺序并验证协议权威性；停止在首个 ACK 可能遗漏参数，重复被拒绝请求不会改变 sender 条件。"
+  - "Message formats, state machine, sender checks, and final success conditions are known."
+  - "A bounded synchronous script can continuously drive the wrapper's stdin/stdout or the challenge's designated connection."
+key_insight: "Preserve the complete asynchronous traffic order and verify protocol authorization. Stopping at the first ACK may miss parameters; repeating a rejected request does not change the sender condition."
 solution_steps:
-  - "聚焦读取协议相关源码，然后写 driver 保存原始 transcript，而非反复输出全文件。"
-  - "在 ACK/prompt 后继续读取 channel、user、nonce、identifier、share、commitment 等实际消息。"
-  - "对一个权限/状态转换假设做最小检查，保存拒绝或接受的精确响应与前置状态。"
-  - "若为 Shamir/Feldman/committee 路线，记录 identifier、q、g、commitments、participants 和 own share，再检查 release/recommittee/recovery handlers。"
-  - "只按实际源码与 transcript 修正后续假设；包装器已建立连接时不盲目使用第二条 client 连接。"
-  - "若最终流程要求 secret，保持同一连接直到恢复/校验、服务退出命令与最终提示；提交必须使用当前运行得到的值。"
+  - "Read protocol-related source selectively, then write a driver to save the raw transcript instead of repeatedly printing the entire file."
+  - "After an ACK or prompt, keep reading actual channel, user, nonce, identifier, share, commitment, and related messages."
+  - "Run a minimal check of one authorization or state-transition hypothesis, saving the exact rejection or acceptance response and prior state."
+  - "For a Shamir/Feldman/committee route, record identifier, q, g, commitments, participants, and own share before inspecting release/recommittee/recovery handlers."
+  - "Revise hypotheses only from actual source and transcripts; do not assume a second client connection when the wrapper has already connected."
+  - "If the final flow requires a secret, keep the same connection through recovery/verification, service exit command, and final prompt; submit only a value obtained in the current run."
 failed_attempts: []
 verification:
   status: "unverified"
-  method: "当前案例未执行。实际使用时需通过当前 transcript、协议数学关系及最终服务响应验证；没有这些证据则保留为未验证假设。"
+  method: "This case has not been executed. On use, verify against the current transcript, protocol mathematics, and final service response; without that evidence it remains an unverified hypothesis."
   evidence: []
 skill_ids:
   - "general"

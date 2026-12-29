@@ -1,10 +1,10 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/rev.md`；原文件 SHA-256：`fccac49394886c286978e5656ca67926cd2676a7155f9f3bcc30c911f9c74572`。
+Source: `src/alice_ctf/prompts/skills/rev.md`; full source file SHA-256: `fccac49394886c286978e5656ca67926cd2676a7155f9f3bcc30c911f9c74572`.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–65 行
+## Original lines 3–65
 
 Use this when the task is to understand an executable, script, bytecode, VM,
 mobile artifact, or obfuscated checker. A useful public-playbook phrase is

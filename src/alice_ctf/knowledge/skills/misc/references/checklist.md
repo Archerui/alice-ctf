@@ -1,10 +1,10 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/misc.md`；原文件 SHA-256：`0a25f2d68e55b15bc1e636b3630347236fe81b89b342cb5d21196b9ea9d2c356`。
+Source: `src/alice_ctf/prompts/skills/misc.md`; full source file SHA-256: `0a25f2d68e55b15bc1e636b3630347236fe81b89b342cb5d21196b9ea9d2c356`.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–45 行
+## Original lines 3–45
 
 Use this for puzzles, encodings, automation, pyjails, esolangs, weird protocols,
 QR/barcodes, games, AI/ML toy tasks, blockchain-lite tasks, and anything that is

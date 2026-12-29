@@ -81,7 +81,9 @@ def test_discover_load_resource_and_case_survive_history_and_resume(tmp_path):
         loop.run()
     initial = user_payload(model.messages[0])
     assert len(initial["available_tools"]) == 12
-    assert len(initial["skill_catalog"]) == 13
+    assert len(initial["skill_catalog"]) == len(loop.knowledge.catalog())
+    assert len(initial["skill_catalog"]) >= 13
+    assert any(item["id"] == "rsa-factorization" for item in initial["skill_catalog"])
     assert all("body" not in item for item in initial["skill_catalog"])
     assert initial["structured_context"]["active_skills"] == []
     assert all(entry.status == "success" for entry in loop.state.tool_history)
@@ -93,6 +95,7 @@ def test_discover_load_resource_and_case_survive_history_and_resume(tmp_path):
     rejected = next(item for item in context["failed_attempts"] if item["status"] == "rejected")
     assert rejected["revisions"][0]["text"] == "Single-byte XOR may work"
     assert len(context["active_skills"]) == 2
+    assert [item["id"] for item in context["retrieved_cases"]] == ["rsa-known-factor-decryption"]
     case = context["retrieved_cases"][0]
     assert case["status"] == "unverified"
     assert case["source"]["sha256"]
@@ -223,3 +226,22 @@ def test_planning_uses_same_memory_and_progressive_skills(tmp_path):
     assert "crypto" in loop.state.active_skills
     assert build_context(loop)["active_skills"][0]["id"] == "crypto"
     assert user_payload(loop.llm.messages[-1])["structured_context"]["plan"]["chosen_strategy"] == "RSA triage"
+
+
+def test_search_cases_does_not_pollute_retrieved_cases(tmp_path):
+    model = Model(
+        tool("search_cases", query="RSA delta ACK"),
+        tool("list_files"),
+        tool("read_case", case_id="rsa-known-factor-decryption"),
+        FINISH,
+    )
+    loop = make_loop(tmp_path, model)
+    assert loop.run().status == "done"
+    assert len(loop.state.knowledge_queries) == 1
+    assert loop.state.knowledge_queries[0]["tool"] == "search_cases"
+    assert len(loop.state.knowledge_queries[0]["results"]) >= 2
+    after_search = user_payload(model.messages[1])["structured_context"]
+    assert after_search["retrieved_cases"] == []
+    after_read = user_payload(model.messages[3])["structured_context"]
+    assert [item["id"] for item in after_read["retrieved_cases"]] == ["rsa-known-factor-decryption"]
+    assert after_read["retrieved_cases"][0]["solution_steps"]

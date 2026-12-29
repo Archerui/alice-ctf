@@ -105,9 +105,6 @@ def observe_tool(loop: AgentLoop) -> None:
                 "call_id": call.call_id, "tool": call.name,
                 "query": call.arguments, "results": result.output["results"],
             })
-            if call.name == "search_cases":
-                existing = {item["id"] for item in state.retrieved_cases}
-                state.retrieved_cases.extend(item for item in result.output["results"] if item["id"] not in existing)
     if call.name == "read_file":
         # Only attach original-file identity when the read workspace file still
         # matches that original. Commands may have changed it since copying.

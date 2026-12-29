@@ -1,32 +1,32 @@
 ---
 name: protocol-transcript
-description: "源码较多的异步密码协议服务：保存原始 transcript、检查 sender/nonce/channel 语义，并在一次连接中验证状态转换。"
+description: "For source-heavy asynchronous cryptographic protocols, save raw transcripts, inspect sender/nonce/channel semantics, and verify state transitions in one connection."
 metadata:
   category: "crypto"
-  keywords: "[\"protocol\",\"协议\",\"transcript\",\"异步\",\"ACK\",\"MSGFROM\",\"Shamir\",\"Feldman\",\"committee\",\"nonce\",\"sender\"]"
+  keywords: "[\"protocol\",\"cryptographic protocol\",\"transcript\",\"asynchronous\",\"ACK\",\"MSGFROM\",\"Shamir\",\"Feldman\",\"committee\",\"nonce\",\"sender\"]"
   source: "{\"path\":\"src/alice_ctf/prompts/skills/crypto.md\",\"section\":\"Protocol crypto / source-heavy services:\",\"start_line\":128,\"end_line\":156,\"sha256\":\"5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777\"}"
   resources: "[\"references/checklist.md\"]"
 ---
 
-# 有状态密码协议 transcript
+# Stateful Cryptographic Protocol Transcripts
 
-## 适用前提
-挑战使用有状态文本协议、消息通道、参与者角色或秘密共享，且源代码和服务交互共同决定语义。
+## Prerequisites
+Use when a challenge has a stateful text protocol, message channels, participant roles, or secret sharing, and both source code and service interaction determine its behavior.
 
-## 工作流
-1. 聚焦读取消息格式、状态机、sender 检查和最终成功条件，随后立即写 driver，不重复扫描全部源码。
-2. 保存精确收发记录和 channel、user、nonce、identifier、参数、share、commitment、cookie、ACK；在 prompt 或 ACK 后继续读取异步消息。
-3. 区分“命令已被接收”和“发送者具有权限”。一次检查暴露权限条件后，再根据源码检验身份、重连、状态转换或角色变化假设。
-4. 包装器已创建连接时，直接驱动它的 stdin/stdout；只有源码证明可建立第二条外部连接才使用其他 client。
-5. Shamir/Feldman/committee 场景先记录 identifier、q、g、commitments、participant list 和 own share，再聚焦 release/recommittee/recovery 的身份、key index、nonce 与 channel 检查。
-6. 若最终输入是恢复出的 secret，将采集、状态转换、恢复/验证、退出命令和最后提交放在一个有界同步脚本中，保持连接生命周期连续。
+## Workflow
+1. Focus source reading on message formats, state machines, sender checks, and final success conditions. Then write a driver instead of rescanning the entire source.
+2. Save exact sent and received data, including channel, user, nonce, identifier, parameters, share, commitment, cookie, and ACK. Continue reading asynchronous messages after a prompt or ACK.
+3. Distinguish an accepted command from an authorized sender. Once a check reveals the authorization condition, test hypotheses about identity, reconnection, state transitions, or role changes against the source.
+4. If a wrapper already created the connection, drive its stdin/stdout. Use another client only if the source shows that a second external connection is possible.
+5. In Shamir/Feldman/committee scenarios, first record identifier, q, g, commitments, participant list, and own share. Then focus on identity, key index, nonce, and channel checks in release/recommittee/recovery handlers.
+6. If the final input is a recovered secret, put collection, state transitions, recovery/verification, exit command, and final submission in one bounded synchronous script to keep the connection continuous.
 
-## 验证与失败处理
-以实际 transcript 和协议校验为证据，ACK 不等于已经授权或取得 secret。拒绝后不重复同一请求；保存拒绝条件，修正下一条假设。当前执行器不能跨工具调用恢复 TCP 会话。
+## Verification and Failure Handling
+Use the actual transcript and protocol checks as evidence. An ACK does not establish authorization or possession of the secret. After rejection, save the rejection condition and revise the next hypothesis rather than repeating the same request. The current executor cannot resume a TCP session across tool calls.
 
-## 按需参考
-`references/checklist.md` 保留原协议段落；通用 remote/PoW 处理见 `general`。
+## On-Demand Reference
+`references/checklist.md` preserves the original protocol passage. See `general` for routine remote and PoW handling.
 
-## 来源
-仅迁移现有 `src/alice_ctf/prompts/skills/crypto.md` 的 128–156 行（Protocol crypto / source-heavy services:）。完整原文件 SHA-256：`5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`。来源是方法指导，未提供真实比赛题目或完成验证的运行记录。
+## Source
+Adapted only from lines 128–156 (Protocol crypto / source-heavy services:) of `src/alice_ctf/prompts/skills/crypto.md`. Full source file SHA-256: `5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`. The source provides method guidance, not a real solved challenge or a verified run record.
 

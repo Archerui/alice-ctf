@@ -1,0 +1,55 @@
+id: "perturbed-semiprime-lattice"
+title: "Method Example: Factoring RSA from Many Two-Factor Perturbed Semiprimes via Simultaneous Diophantine Approximation"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Direct BKZ simultaneous Diophantine approximation and bivariate polynomial factorization to factor n=pq given many nearby semiprimes N_i=(p+r_i)(q+s_i) with small perturbations on both primes, using fpylll and sympy only."
+keywords:
+  - "RSA"
+  - "perturbed semiprime"
+  - "many nearby semiprimes"
+  - "implicit factorization"
+  - "simultaneous Diophantine approximation"
+  - "BKZ"
+  - "fpylll"
+  - "bivariate factorization"
+  - "quadratic form"
+  - "perturbed composite"
+  - "nearby prime"
+  - "implicit factorization"
+  - "simultaneous approximation"
+  - "quadratic form factorization"
+observed_features:
+  - "Public data provides an RSA modulus n=pq alongside many (e.g. hundreds to thousands) perturbed semiprimes N_i=(p+r_i)(q+s_i) where both r_i and s_i are small positive even offsets (typically up to ~b/3 bits for b-bit primes)."
+  - "Pairwise gcd(N_i, N_j) and gcd(N_i - N_j, n) are all 1 because both prime factors move independently."
+  - "Differences Delta_i = N_i - n = p*s_i + q*r_i + r_i*s_i are dominated by the rank-2 linear part p*s_i + q*r_i with a smaller quadratic cross-term r_i*s_i."
+prerequisites:
+  - "Python 3 with fpylll, cysignals, and sympy available (no SageMath required)."
+  - "Sufficient sample count M so selecting the smallest m (~80-100) deltas pushes the effective perturbation width k_eff = k - 0.5*log2(M/m) below b/3 with comfortable SNR margin."
+  - "All selected N_i satisfy Delta_i = N_i - n > 0 and both primes are odd (making r_i, s_i even)."
+key_insight: "Skip 1-factor implicit factorization and slow 100x100 orthogonal-lattice nullspaces. Subtract the expected quadratic bias T_i = Delta_i - (Delta_i**2)//(6*n), use fpylll BKZ simultaneous Diophantine approximation to recover two independent integer coordinates (Z_i, W_i) that are homogeneous linear combinations of (r_i, s_i), fit Delta_i = A*Z + B*W + C*Z^2 + D*Z*W + E*W^2 exactly over QQ (5x5 system, verified on all remaining samples), then factor F(Z,W) = n + Delta(Z,W) over QQ[Z,W] and take gcd(|primitive_constant_term|, n) to obtain p and q directly without Coppersmith."
+solution_steps:
+  - "Parse n, e, c and all perturbed semiprimes N_i from the challenge files; verify N_i > n and inspect bit-lengths of n and Delta_i = N_i - n."
+  - "Select the m (~100) smallest positive Delta_i values to shrink effective perturbation bit-width, then sort the selected subset descending so T_0 is the largest pivot."
+  - "Compute quadratic-bias-adjusted targets T_i = Delta_i - (Delta_i**2) // (6 * n) for lattice construction (keep original Delta_i for exact fitting)."
+  - "Build the m x m simultaneous Diophantine approximation lattice with row 0 = (T_0, S*T_1, ..., S*T_{m-1}) and row j>=1 having S*T_0 on diagonal j, using S = 1 << ((T_0.bit_length() + 1)//2 + 5)."
+  - "Run fpylll LLL followed by BKZ (block_size=22, max_loops=5, float_type='mpfr', precision=192; raise block_size to 28-32 if needed)."
+  - "Extract distinct nonzero integer multipliers h = abs(row[0] // T_0) where T_0 divides row[0], compute rounded integer coordinates Z_i = (2*h*T_i + T_0) // (2*T_0), and rank multipliers by exact maximum rounding distance max_i |h*T_i - Z_i*T_0| / T_0 (< 0.5, typically < 0.05)."
+  - "For pairs (Z, W) of top-ranked independent multipliers, solve the exact 5x5 rational linear system Delta_i = A*Z_i + B*W_i + C*Z_i^2 + D*Z_i*W_i + E*W_i^2 over QQ and require ZERO error across all m original Delta_i samples."
+  - "Construct F(Z,W) = n + A*Z + B*W + C*Z^2 + D*Z*W + E*W^2, factor F over QQ[Z,W] with sympy.factor_list, clear denominators to primitive integer linear factors, and take gcd(|constant_term|, n) to directly recover p and q=n//p."
+  - "Verify 1 < p < n, p*q == n, compute d = pow(e, -1, (p-1)*(q-1)), decrypt m = pow(c, d, n), and confirm pow(m, e, n) == c before outputting the flag from a standalone /work/solve.py."
+failed_attempts:
+  - "Standard 1-factor May-Ritzenthaler implicit MSB factorization fails when both p and q are perturbed across samples (rank-2 perturbation + quadratic cross-term, no shared prime factor)."
+  - "Computing an exact ~97x100 orthogonal-lattice right kernel with dense sympy.Matrix.nullspace() is prohibitively slow and times out in pure Python; prefer the direct BKZ simultaneous-approximation route above (only needs a 5x5 QQ solve and no Coppersmith)."
+verification:
+  status: "unverified"
+  method: "Method reference only; on a live challenge verify exact zero-error quadratic fit on all m samples, p*q == n, and RSA re-encryption pow(m, e, n) == c."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "LakeCTF Quals 26-27 simultaneous-approximation methodology"

@@ -1,12 +1,12 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/pwn.md`；原文件 SHA-256：`967ec7de6a68a67036bcb22061bbdb8d73a7f0afbc670567189c08ad183c5fa4`。
+Source: `src/alice_ctf/prompts/skills/pwn.md`; full source file SHA-256: `967ec7de6a68a67036bcb22061bbdb8d73a7f0afbc670567189c08ad183c5fa4`.
 
-迁移修正：旧来源第 18–20 行的 flag 样式本地占位已替换为 SKILL.md 中的 LOCAL_TEST_VALUE，避免候选污染。
+Migration correction: the flag-shaped local placeholder in source lines 18–20 was replaced by LOCAL_TEST_VALUE in SKILL.md to avoid contaminating candidate detection.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–17 行
+## Original lines 3–17
 
 Use this only for an authorized CTF native-binary puzzle with a supplied
 executable, supplied libraries, and/or a declared challenge service. Treat the
@@ -24,7 +24,7 @@ Chat-model wording:
 - Put mechanics in `/work/solve.py` or `/work/probe.py`; do not paste long
   scripts or step-by-step payload details into rationale text.
 
-## 原文 21–107 行
+## Original lines 21–107
 
 - When a command channel is produced by the challenge, use it only to print the
   challenge flag or verify the current user/path, then stop. Do not explore the

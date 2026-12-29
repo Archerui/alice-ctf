@@ -1,31 +1,31 @@
 ---
 name: crypto
-description: "Crypto triage：从密文、RSA 参数、AES 模式、哈希、PRNG 和协议证据选择具体密码分析流程。"
+description: "Triage ciphertexts, RSA parameters, AES modes, hashes, PRNGs, and protocol evidence to select a cryptanalysis workflow."
 metadata:
   category: "crypto"
-  keywords: "[\"crypto\",\"密码\",\"加密\",\"RSA\",\"AES\",\"hash\",\"PRNG\",\"nonce\",\"signature\",\"密文\"]"
+  keywords: "[\"crypto\",\"cryptography\",\"encryption\",\"RSA\",\"AES\",\"hash\",\"PRNG\",\"nonce\",\"signature\",\"ciphertext\"]"
   source: "{\"path\":\"src/alice_ctf/prompts/skills/crypto.md\",\"section\":\"# Crypto Skill\",\"start_line\":1,\"end_line\":175,\"sha256\":\"5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777\"}"
   resources: "[\"references/checklist.md\"]"
 ---
 
-# 密码题分类与检查
+# Cryptography Triage and Checks
 
-## 适用前提
-主要阻碍是加密、签名、哈希、PRNG、数学结构或类似密码分析的编码题。
+## Prerequisites
+Use when the main obstacle is encryption, signatures, hashes, PRNGs, mathematical structure, or an encoding puzzle that calls for cryptanalysis.
 
-## 工作流
-1. 从源文件解析 n/e/c、iv、nonce、salt、seed、a/b/m、公钥和签名，识别 PEM/DER/JSON/Python/Sage/hex/base64，记录位长、块长度和重复块。
-2. 优先验证编码、XOR、古典密码、ECB 重复块和 many-time pad 等有证据支持的简单路线；已提取的常量保存到脚本，不重复手抄大整数。
-3. 按当前瓶颈加载专项 Skill：RSA 用 `rsa-factorization`，PRNG 用 `prng-analysis`，特定四轮 AES 用 `reduced-aes-integral`，复杂有状态协议用 `protocol-transcript`。
-4. 其他分支按需读参考：CBC/CTR/GCM 的 oracle 或 nonce 复用、Hash/MAC、ECC 签名与群参数、格/整数环检查。
-5. 写一个有界 `solve.py`，从文件解析参数，输出字节 hex/repr 与必要验证结果。
+## Workflow
+1. Parse n/e/c, iv, nonce, salt, seed, a/b/m, public keys, and signatures from source files. Identify PEM/DER/JSON/Python/Sage/hex/base64 formats and record bit lengths, block lengths, and repeated blocks.
+2. First check evidence-supported simple routes such as encoding, XOR, classical ciphers, repeated ECB blocks, and many-time pads. Keep extracted constants in a script rather than repeatedly copying large integers.
+3. Load the specialized Skill for the current obstacle: `rsa-factorization` for RSA, `lattice-cryptanalysis` for LLL/BKZ/CVP/HNP/Coppersmith or perturbed-semiprime lattice reductions, `prng-analysis` for PRNGs, `reduced-aes-integral` for the specified four-round AES structure, or `protocol-transcript` for complex stateful protocols.
+4. Consult the reference as needed for other branches: CBC/CTR/GCM oracles and nonce reuse, Hash/MAC, ECC signatures and group parameters, or general integer-ring checks.
+5. Write a bounded `solve.py` that parses parameters from files and prints byte values as hex/repr alongside the required verification results.
 
-## 验证与失败处理
-区分“看起来可读”和“符合原算法/原服务校验”；解密候选应执行重加密、方程检查或题目规定的验证。工具或数学前提不满足时记录限制，不盲目穷举。主要工作变为理解程序时转 Rev，密文仍需从媒体中提取时先 Forensics。
+## Verification and Failure Handling
+Distinguish readable output from a result that passes the original algorithm or service checks. Re-encrypt a decryption candidate, check its equations, or use the challenge's verification method. Record missing tools or mathematical prerequisites instead of brute-forcing without a basis. Switch to Rev when program behavior becomes the main obstacle, or to Forensics when ciphertext still needs to be extracted from media.
 
-## 按需参考
-`references/checklist.md` 保存非专项分支的原检查表；专项内容分别归属于上述四个 Skill，避免每次加载整份密码手册。
+## On-Demand Reference
+`references/checklist.md` preserves the original checklist for branches without a dedicated Skill. The specialized Skills above hold their own details, so the entire cryptography guide need not be loaded each time.
 
-## 来源
-仅迁移现有 `src/alice_ctf/prompts/skills/crypto.md` 的 1–175 行（# Crypto Skill）。完整原文件 SHA-256：`5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`。来源是方法指导，未提供真实比赛题目或完成验证的运行记录。
+## Source
+Adapted only from lines 1–175 (# Crypto Skill) of `src/alice_ctf/prompts/skills/crypto.md`. Full source file SHA-256: `5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`. The source provides method guidance, not a real solved challenge or a verified run record.
 

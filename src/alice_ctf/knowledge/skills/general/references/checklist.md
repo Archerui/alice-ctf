@@ -1,12 +1,12 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/general.md`；原文件 SHA-256：`22cc3e43853b1b4ea10e3e8dfa2f13ae8bf49ea7871133bcc9a50150944ee6f7`。
+Source: `src/alice_ctf/prompts/skills/general.md`; full source file SHA-256: `22cc3e43853b1b4ea10e3e8dfa2f13ae8bf49ea7871133bcc9a50150944ee6f7`.
 
-迁移修正：原来源第 20–22 行曾建议后台执行；当前逐命令临时容器不支持跨调用后台进程，已替换为 SKILL.md 中有界同步执行约束。
+Migration correction: source lines 20–22 recommended background execution. The current temporary container per command cannot preserve background processes across calls; SKILL.md instead requires bounded synchronous execution.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–19 行
+## Original lines 3–19
 
 Source pattern notes: public CTF agent projects emphasize isolated Docker
 execution, trace replay, "Quick Wins", "When to Pivot", and short
@@ -26,7 +26,7 @@ Decision loop:
 - Run exactly one command that advances it.
 - If output is long, rerun a narrower command instead of dumping everything.
 
-## 原文 23–94 行
+## Original lines 23–94
 
 - If two attempts fail, pivot or inspect a different layer.
 - If a command produces a candidate flag, let the candidate system evaluate it

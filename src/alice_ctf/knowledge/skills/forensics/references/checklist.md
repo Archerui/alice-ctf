@@ -1,10 +1,10 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/forensics.md`；原文件 SHA-256：`0c79bf358141c860073ce5f3dce74e5edea83b7976e0e8ad7cac778bcad19d4a`。
+Source: `src/alice_ctf/prompts/skills/forensics.md`; full source file SHA-256: `0c79bf358141c860073ce5f3dce74e5edea83b7976e0e8ad7cac778bcad19d4a`.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–70 行
+## Original lines 3–70
 
 Use this for disk images, memory dumps, pcaps, logs, archives, images, audio,
 PDFs, stego, deleted files, coredumps, Docker layers, registry hives, and

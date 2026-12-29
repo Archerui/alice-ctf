@@ -1,10 +1,10 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/crypto.md`；原文件 SHA-256：`5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`。
+Source: `src/alice_ctf/prompts/skills/crypto.md`; full source file SHA-256: `5071cdb2ea828c613f46c3482fd48fe4087a0a7959b6d42a5b7458308833d777`.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 3–24 行
+## Original lines 3–24
 
 Use this when the core blocker is encryption, hashing, signatures, PRNG, math,
 or an encoding puzzle that behaves like cryptanalysis. Treat it as an authorized
@@ -29,7 +29,7 @@ Quick wins:
 - Many-time pad: XOR ciphertexts together and crib drag with likely plaintext.
 
 
-## 原文 73–78 行
+## Original lines 73–78
 
 AES/block mode checklist:
 - ECB: repeated blocks, cut-and-paste, byte-at-a-time oracle.
@@ -38,7 +38,7 @@ AES/block mode checklist:
 - GCM: nonce reuse can break authentication; look for repeated nonce/tag pairs.
 - Padding errors, timing differences, or distinct exception strings are oracles.
 
-## 原文 106–111 行
+## Original lines 106–111
 
 Hash/MAC checklist:
 - Length extension for MD5/SHA1/SHA256 prefix MACs.
@@ -47,7 +47,7 @@ Hash/MAC checklist:
 - Password hashes: identify with hashcat/hashid if installed; otherwise infer
   from length and alphabet.
 
-## 原文 121–126 行
+## Original lines 121–126
 
 ECC/signature checklist:
 - ECDSA/DSA nonce reuse: same `r` reveals `k` and private key.
@@ -56,7 +56,7 @@ ECC/signature checklist:
 - Anomalous curves or weak custom curves may need Sage; if Sage is missing,
   still inspect parameters and factor group order with Python when possible.
 
-## 原文 158–175 行
+## Original lines 158–175
 
 Lattice/math checklist:
 - Subset sum/knapsack: try LLL if Sage/fpylll exists; otherwise build a Python

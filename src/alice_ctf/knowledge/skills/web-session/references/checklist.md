@@ -1,10 +1,10 @@
-# 来源检查表
+# Source Checklist
 
-来源：`src/alice_ctf/prompts/skills/web.md`；原文件 SHA-256：`14dbad768b78dbb6a7be3f059c00682a786781b35d1e106e52e0fa6093119f87`。
+Source: `src/alice_ctf/prompts/skills/web.md`; full source file SHA-256: `14dbad768b78dbb6a7be3f059c00682a786781b35d1e106e52e0fa6093119f87`.
 
-下列段落来自项目已有文档，仅按需参考；当前题目证据和 SKILL.md 中的执行器约束优先。
+The passages below come from existing project documents and are for on-demand reference. Evidence from the current challenge and the executor constraints in SKILL.md take precedence.
 
-## 原文 23–29 行
+## Original lines 23–29
 
 Auth/session:
 - Inspect cookies and JWTs offline.

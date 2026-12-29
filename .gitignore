@@ -24,3 +24,6 @@ Benchmark/NYU_CTF_Bench/
 Benchmark/workdirs/
 Benchmark/results/
 Benchmark/
+
+# Local CTF improvement datasets and writeups
+improvement/

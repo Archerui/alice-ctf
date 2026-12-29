@@ -1,30 +1,30 @@
 ---
 name: web-session
-description: "从 cookie、JWT、角色字段和用户标识验证 CTF Web 身份/会话处理假设，维护可重放的会话基线。"
+description: "Test CTF Web identity and session hypotheses from cookies, JWTs, roles, and user IDs while maintaining a replayable session baseline."
 metadata:
   category: "web"
-  keywords: "[\"web\",\"session\",\"会话\",\"身份\",\"JWT\",\"cookie\",\"HMAC\",\"role\",\"IDOR\",\"认证\"]"
+  keywords: "[\"web\",\"session\",\"identity\",\"authentication\",\"JWT\",\"cookie\",\"HMAC\",\"role\",\"IDOR\",\"authorization\"]"
   source: "{\"path\":\"src/alice_ctf/prompts/skills/web.md\",\"section\":\"Auth/session:\",\"start_line\":23,\"end_line\":29,\"sha256\":\"14dbad768b78dbb6a7be3f059c00682a786781b35d1e106e52e0fa6093119f87\"}"
   resources: "[\"references/checklist.md\"]"
 ---
 
-# Web 身份与会话差异检查
+# Web Identity and Session Difference Checks
 
-## 适用前提
-已找到具体 Web 入口及正常请求，存在 cookie/JWT、角色、用户标识或登录/重置流程的线索。
+## Prerequisites
+A concrete Web entry point and normal request are known, with clues involving cookies/JWTs, roles, user IDs, or login/reset flows.
 
-## 工作流
-1. 离线解读 cookie 或 JWT 的结构，用 `requests.Session()` 或 curl cookie jar 保存正常会话和响应基线。
-2. 依据应用实际实现选择检查：JWT 算法/验签、弱 HMAC secret、key confusion 或受支持的 kid/JKU 处理；签名 cookie 的密钥来源。
-3. 结合路由/源码和正常响应检查 role、user ID、批量字段赋值、重置 token、对象访问与 host-header 信任。
-4. 每次仅改变一个相关字段，记录请求、响应和身份上下文；将有效路径整理为可重复的会话脚本。
+## Workflow
+1. Inspect cookie or JWT structure offline. Preserve a normal session and response baseline with `requests.Session()` or a curl cookie jar.
+2. Choose checks based on the application's actual implementation: JWT algorithm and signature verification, weak HMAC secrets, key confusion, supported kid/JKU handling, or the key source for signed cookies.
+3. Use routes/source and normal responses to check roles, user IDs, mass assignment, reset tokens, object access, and host-header trust.
+4. Change only one relevant field at a time and record the request, response, and identity context. Put a working path in a repeatable session script.
 
-## 验证与失败处理
-字段能被修改或 token 能被解码都不等于服务信任它。必须用目标操作的服务端响应证明影响，并与基线比较。若限制实际来自加密构造则交由 Crypto；无相应处理路径时停止套用检查项。
+## Verification and Failure Handling
+An editable field or decodable token does not show that the server trusts it. Prove impact with the server response to the target operation and compare it with the baseline. Switch to Crypto if the real obstacle is a cryptographic construction; stop applying a check when no relevant handling path exists.
 
-## 按需参考
-`references/checklist.md` 保存原 Auth/session 段落；请求基线和端点映射见 `web`。
+## On-Demand Reference
+`references/checklist.md` preserves the original Auth/session passage. See `web` for request baselines and endpoint mapping.
 
-## 来源
-仅迁移现有 `src/alice_ctf/prompts/skills/web.md` 的 23–29 行（Auth/session:）。完整原文件 SHA-256：`14dbad768b78dbb6a7be3f059c00682a786781b35d1e106e52e0fa6093119f87`。来源是方法指导，未提供真实比赛题目或完成验证的运行记录。
+## Source
+Adapted only from lines 23–29 (Auth/session:) of `src/alice_ctf/prompts/skills/web.md`. Full source file SHA-256: `14dbad768b78dbb6a7be3f059c00682a786781b35d1e106e52e0fa6093119f87`. The source provides method guidance, not a real solved challenge or a verified run record.
 

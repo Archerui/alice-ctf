@@ -1,53 +1,54 @@
-# 内置 Skill 与 Case 知识库
+# Built-in Skill and Case Knowledge Library
 
-本轮只整理项目已有的 8 份 `prompts/skills/*.md`。没有导入外部题库、比赛 writeup 或运行记录，也没有把通用方法包装成已经解出的真实题目。旧文件原样保留为来源档案；运行时通过新库检索、渐进加载。
+The original migration adapted the eight existing `prompts/skills/*.md` files into 13 Skills and three method-example Cases. The old prompt files remain unchanged as source archives; the runtime searches this library and loads selected content progressively. The current working tree also contains a lattice cryptanalysis Skill and a perturbed-semiprime Case from a curated writeup, bringing the inventory to **14 Skills and four Cases**.
 
-当前内容为 **13 个 Skill、3 个 Case**。Skill 描述可复用流程；Case 描述具体的适用场景和方法。三个 Case 都是 `kind: method_example`、`status: unverified`，不存在已验证 flag、密钥、secret 或声称成功的比赛结果。
+Skills describe reusable workflows. Cases describe applicable scenarios and methods, not answers to the current challenge. All four Cases have `kind: method_example` and `status: unverified`; none contains a verified flag, key, secret, or claimed successful challenge run.
 
-## 内容映射
+## Content Mapping
 
-| 原文件 | 类别 Skill | 拆出的专项 Skill | 方法示例 Case |
+| Original file | Category Skill | Specialized Skills | Method-example Cases |
 | --- | --- | --- | --- |
 | `general.md` | `general` | — | — |
 | `unknown.md` | `unknown` | — | — |
-| `crypto.md` | `crypto` | `rsa-factorization`、`prng-analysis`、`reduced-aes-integral`、`protocol-transcript` | `rsa-known-factor-decryption`、`reduced-aes-delta-set`、`async-protocol-transcript` |
+| `crypto.md` | `crypto` | `rsa-factorization`, `prng-analysis`, `reduced-aes-integral`, `protocol-transcript` | `rsa-known-factor-decryption`, `reduced-aes-delta-set`, `async-protocol-transcript` |
 | `web.md` | `web` | `web-session` | — |
 | `pwn.md` | `pwn` | — | — |
 | `rev.md` | `rev` | — | — |
 | `forensics.md` | `forensics` | — | — |
 | `misc.md` | `misc` | — | — |
+| Curated lattice writeup | — | `lattice-cryptanalysis` | `perturbed-semiprime-lattice` |
 
-类别 Skill 保留入口判断、执行步骤、验证和转向条件。专项 Skill 从原文件明确的段落提取，避免把整个类别手册反复放进上下文。`references/checklist.md` 保存相应来源片段；Crypto/Web 的类别参考排除了已拆出的专项段落，因此需要那些细节时加载专项 Skill。
+Category Skills retain entry criteria, execution steps, verification, and routing conditions. Specialized Skills extract explicit branches from the source rather than loading an entire category guide each time. The `references/checklist.md` files preserve corresponding source excerpts. The Crypto and Web category references omit branches moved to specialized Skills; load those Skills for the details.
 
-## Skill 格式与渐进加载
+## Skill Format and Progressive Loading
 
-目录形式为 `skills/<id>/SKILL.md`。`name` 与目录名一致；`description` 描述何时使用。格式参考 [Agent Skills specification](https://agentskills.io/specification)，这里实现的是本项目所需的目录格式和加载约定，不宣称支持该规范之外的任意执行器。
+Skills live at `skills/<id>/SKILL.md`. Each `name` matches its directory, and `description` says when to use it. The format follows the [Agent Skills specification](https://agentskills.io/specification) for the directory and loading conventions needed by this project; this does not claim support for every executor in that specification.
 
-`metadata` 的值均为字符串：
+All `metadata` values are strings:
 
-- `category`：类别。
-- `keywords`：JSON 字符串数组，含已有内容的中文及英文检索词。
-- `source`：JSON 字符串对象，含原文件 `path`、准确的 `section`、`start_line`、`end_line`、`sha256`。
-- `resources`：JSON 字符串数组，显式列出允许按需读取的相对资源路径。
+- `category` identifies the category.
+- `keywords` is a JSON string array of English retrieval terms.
+- `source` is a JSON string object. Migrated entries include the original `path`, exact `section`, `start_line`, `end_line`, and `sha256`; curated entries identify their reference.
+- `resources` is a JSON string array listing allowed relative resource paths for on-demand loading.
 
-索引只需展示目录元数据和摘要；选中后加载 `SKILL.md` 正文，再按需加载参考文件。参考文件没有独立的外部来源，所有片段都能追溯到旧文件的行号和 SHA-256。SHA-256 针对**整个原文件的字节**，行号从 1 开始且包含结束行。更新原来源时需同步重审迁移内容及来源摘要，不应只改 hash 让校验通过。
+The index can show directory metadata and summaries without loading bodies or resources. After selection, load `SKILL.md` and then only the needed reference files. For migrated Skills, every reference excerpt is traceable to original line numbers and a SHA-256 hash of the **entire original file's bytes**. Line numbers are one-based and inclusive. If an original source changes, review the migrated content and provenance together; changing the hash alone is insufficient.
 
-## Case 格式与真实性
+## Case Format and Evidence
 
-每个 `cases/<id>.yml` 包含 `id`、`title`、`kind`、`status`、`version`、`category`、`summary`、`keywords`、`observed_features`、`prerequisites`、`key_insight`、`solution_steps`、`failed_attempts`、`verification`、`skill_ids`、`artifact_refs` 和 `source`。
+Each `cases/<id>.yml` contains `id`, `title`, `kind`, `status`, `version`, `category`, `summary`, `keywords`, `observed_features`, `prerequisites`, `key_insight`, `solution_steps`, `failed_attempts`, `verification`, `skill_ids`, `artifact_refs`, and `source`.
 
-本轮 `observed_features` 表示来源文档所描述的**适用模式**，不是一次实际运行的观察。`solution_steps` 表示可尝试的方法，`verification.method` 表示将来需要执行的验证。由于来源没有真实运行证据，`failed_attempts`、`artifact_refs`、`verification.evidence` 都为空，两个 `status` 均为 `unverified`。
+For migrated Cases, `observed_features` describes **applicable patterns** from source documentation, not observations from an actual run. `solution_steps` are suggested methods, and `verification.method` states checks to perform later. Because the sources contain no real run evidence, `failed_attempts`, `artifact_refs`, and `verification.evidence` are empty and both status fields remain `unverified`. The curated lattice Case likewise remains unverified and includes method-level failure modes, not a verified challenge run.
 
-检索结果中的方法可以帮助当前解题，但旧案例文本不能当作当前题目的事实、工具结果或候选验证。后续真实解题产物应先形成有来源的草稿，只有审查原始证据与验证结果后才能晋升；本轮未扩充该类内容。
+Retrieved methods may help solve a current challenge, but old Case text cannot serve as facts, tool results, or candidate verification for that challenge. A later real run should first produce a source-addressable draft; promote it only after reviewing original evidence and verification results.
 
-## 已明确的迁移修正
+## Corrections Made During Migration
 
-1. `general.md` 第 20–22 行原本建议后台运行、记录 PID 并跨轮次轮询。当前执行器逐命令创建临时 Docker 容器，不支持这样的进程生命周期；新的 `general` 明确要求有超时的同步脚本，同连接交互放在一次调用内。旧段落没有进入新参考资源。
-2. `pwn.md` 第 18–20 行包含 flag 样式的本地测试占位。新 Skill 使用 `LOCAL_TEST_VALUE`，参考资源不复制该占位，避免污染候选检测。
-3. 原 `crypto.md` 第 80–104 行先宽泛提到少于五轮 AES，随后描述具体四轮测试。新 Skill 将四轮、末轮无 MixColumns、同会话密钥和实际字节布局列为该流程前提，不将具体公式泛化到任意减少轮数的算法。
+1. Lines 20–22 of the original `general.md` recommended background execution and polling a PID across turns. The current executor starts a temporary Docker container per command and cannot preserve that process lifecycle. The new `general` Skill requires a synchronous script with a timeout for same-connection interaction; the old advice was excluded from its reference resource.
+2. Lines 18–20 of the original `pwn.md` included a flag-shaped local test placeholder. The new Skill uses `LOCAL_TEST_VALUE`, and its reference does not copy the old placeholder, avoiding candidate contamination.
+3. Lines 80–104 of the original `crypto.md` first mention fewer than five AES rounds and then describe a specific four-round test. The new Skill requires four rounds, no final MixColumns, one session key, and the actual byte layout; it does not generalize that test to every reduced-round construction.
 
-## 检查与维护
+## Checks and Maintenance
 
-`tests/test_knowledge_content.py` 检查 ID、Skill frontmatter、来源路径/行号/hash、资源片段、Case 到 Skill 的引用、未验证状态，以及打包规则对资料文件的覆盖。运行测试不会访问远程服务、调用模型或执行题目代码。
+`tests/test_knowledge_content.py` checks IDs, Skill frontmatter, source paths/lines/hashes, resource excerpts, Case-to-Skill links, unverified status, and package-data coverage. The tests do not access remote services, call a model, or execute challenge code.
 
-后续扩充时，先补充有来源的事实再写 Skill/Case；不要为了条目数量创建缺少内容支持的题解。内容扩充和检索算法优化分别记录在项目 `ROADMAP.md`。
+When expanding the library, add source-backed facts before writing a Skill or Case. Do not create solved-challenge narratives merely to increase the entry count. Track content expansion and retrieval algorithm changes separately in `ROADMAP.md`.
