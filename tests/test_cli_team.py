@@ -128,13 +128,13 @@ def team_run(tmp_path: Path, loops, monkeypatch):
 @pytest.mark.parametrize("reference", ["directory", "name", "id", "latest"])
 def test_resume_restores_saved_team_mode_without_new_flags(team_run, reference) -> None:
     arguments = {
-        "directory": [str(team_run.run_dir)],
-        "name": ["saved-team", "--workdir", str(team_run.root)],
-        "id": ["team-run-id", "--workdir", str(team_run.root)],
-        "latest": ["--workdir", str(team_run.root)],
+        "directory": ["--run", str(team_run.run_dir)],
+        "name": [str(team_run.root), "--run", "saved-team"],
+        "id": [str(team_run.root), "--run", "team-run-id"],
+        "latest": [str(team_run.root)],
     }[reference]
 
-    result = runner.invoke(cli.app, ["r", *arguments])
+    result = runner.invoke(cli.app, ["s", *arguments])
 
     assert result.exit_code == 0, result.output
     assert len(team_run.calls) == 1
@@ -153,7 +153,7 @@ def test_resume_restores_saved_team_mode_without_new_flags(team_run, reference) 
 def test_fake_team_resume_does_not_create_real_worker_clients(team_run) -> None:
     response = '{"action":"finish","reason":"offline resume"}'
     result = runner.invoke(
-        cli.app, ["resume", str(team_run.run_dir), "--fake-llm-response", response],
+        cli.app, ["solve", "--run", str(team_run.run_dir), "--fake-llm-response", response],
     )
 
     assert result.exit_code == 0, result.output
@@ -168,7 +168,7 @@ def test_single_run_resume_remains_compatible(team_run, team_config) -> None:
     else:
         team_run.manifest.team_config = team_config
 
-    result = runner.invoke(cli.app, ["resume", str(team_run.run_dir)])
+    result = runner.invoke(cli.app, ["solve", "--run", str(team_run.run_dir)])
 
     assert result.exit_code == 0, result.output
     assert team_run.calls[0][0] == "single"
@@ -241,7 +241,7 @@ def test_real_team_cli_completed_run_resumes_without_model_or_new_run(offline_te
     assert manifest["team_config"]["workers"] == 3
     assert (run_dir / "checkpoints.sqlite").is_file()
 
-    resumed = runner.invoke(cli.app, ["r", str(offline_team)])
+    resumed = runner.invoke(cli.app, ["s", "--run", str(run_dir)])
 
     assert resumed.exit_code == 1, resumed.output
     assert "Checkpoint:" in resumed.output
@@ -264,7 +264,7 @@ def test_real_team_cli_resumes_interrupted_supervisor_in_original_run(offline_te
 
     monkeypatch.setattr(cli, "create_llm_client", lambda _config: pytest.fail("Must remain offline"))
     response = '{"action":"finish","status":"give_up","summary":"Recovered; no independently verified candidate."}'
-    resumed = runner.invoke(cli.app, ["r", str(offline_team), "--fake-llm-response", response])
+    resumed = runner.invoke(cli.app, ["s", str(offline_team), "--fake-llm-response", response])
 
     assert resumed.exit_code == 1, resumed.output
     assert "Checkpoint:" in resumed.output

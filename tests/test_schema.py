@@ -11,7 +11,7 @@ def test_load_challenge_defaults_to_workdir_name(tmp_path: Path) -> None:
 
     assert challenge.name == tmp_path.name
     assert challenge.category == Category.UNKNOWN
-    assert challenge.limits.max_steps == 50
+    assert challenge.limits.max_steps == 100
     assert challenge.limits.command_timeout_sec == 600
     assert challenge.limits.max_output_chars == 50000
     assert challenge.model.name == model_interface.default_model_provider()

@@ -83,3 +83,63 @@ def test_parse_action_defaults_tool_arguments() -> None:
 def test_parse_action_rejects_invalid_tool_call_shape(text: str) -> None:
     with pytest.raises(Exception):
         parse_action(text)
+
+
+def test_parse_action_accepts_deepseek_dsml_run_command() -> None:
+    raw = (
+        "\n<｜｜DSML｜｜ calls>\n"
+        '<｜｜DSML｜｜ invoke name="run_command">\n'
+        '<｜｜DSML｜｜ parameter name="command" string="true">python3 -c \'print({"k": 1})\'</｜｜DSML｜｜ parameter>\n'
+        '<｜｜DSML｜｜ parameter name="rationale" string="true">Inspect JSON output</｜｜DSML｜｜ parameter>\n'
+        "</｜｜DSML｜｜ invoke>\n"
+        "</｜｜DSML｜｜ calls>\n"
+    )
+    action = parse_action(raw)
+
+    assert isinstance(action, RunCommandAction)
+    assert action.command == 'python3 -c \'print({"k": 1})\''
+    assert action.rationale == "Inspect JSON output"
+
+
+def test_parse_action_accepts_deepseek_dsml_tool_invoke_with_typed_params() -> None:
+    raw = (
+        "<｜DSML｜ calls>\n"
+        '<｜DSML｜ invoke name="write_file">\n'
+        '<｜DSML｜ parameter name="path" string="true">solve.py</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="content" string="true">'
+        'sample = {"action": "finish", "status": "done"}\nprint(sample)\n'
+        "</｜DSML｜ parameter>\n"
+        '<｜DSML｜ parameter name="overwrite" string="false">false</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n"
+        "</｜DSML｜ calls>"
+    )
+    action = parse_action(raw)
+
+    assert isinstance(action, CallToolAction)
+    assert action.tool == "write_file"
+    assert action.arguments == {
+        "path": "solve.py",
+        "content": 'sample = {"action": "finish", "status": "done"}\nprint(sample)\n',
+        "overwrite": False,
+    }
+    assert action.rationale == ""
+
+
+def test_parse_team_worker_action_accepts_dsml() -> None:
+    from alice_ctf.team_protocol import TeamCallToolAction, parse_worker_action
+
+    raw = (
+        "<|DSML| calls>\n"
+        '<|DSML| invoke name="read_file">\n'
+        '<|DSML| parameter name="path" string="true">chall.py</|DSML| parameter>\n'
+        '<|DSML| parameter name="start_line" string="false">10</|DSML| parameter>\n'
+        '<|DSML| parameter name="rationale" string="true">Read source</|DSML| parameter>\n'
+        "</|DSML| invoke>\n"
+        "</|DSML| calls>"
+    )
+    action = parse_worker_action(raw)
+
+    assert isinstance(action, TeamCallToolAction)
+    assert action.tool == "read_file"
+    assert action.arguments == {"path": "chall.py", "start_line": 10}
+    assert action.rationale == "Read source"

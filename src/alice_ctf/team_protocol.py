@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from .actions import extract_json_object, iter_json_objects
+from .actions import extract_json_object, iter_json_objects, parse_dsml_action
 from .artifact_store import ArtifactRef
 
 
@@ -215,6 +215,11 @@ VERIFIER_ACTION_ADAPTER = TypeAdapter(VerifierAction)
 
 
 def _parse(text: str, adapter: TypeAdapter[Any]) -> Any:
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        dsml = parse_dsml_action(text)
+        if dsml is not None:
+            return adapter.validate_python(dsml)
     try:
         value = json.loads(extract_json_object(text))
     except json.JSONDecodeError as original_error:

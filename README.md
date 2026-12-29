@@ -30,13 +30,12 @@ Then enter any challenge directory:
 ```bash
 cd /path/to/challenge
 alice i                 # Create challenge.yml if needed, then edit it.
-alice s                 # Start a new solve in this directory.
-alice r                 # Resume this challenge's latest run.
+alice s                 # Solve, or automatically resume an unfinished run.
 ```
 
-Full command names remain available: `init`, `solve`, `resume`, and `clean`
-(short aliases: `i`, `s`, `r`, `c`). To work from another directory, use
-`alice s /path/to/challenge` or `alice r /path/to/challenge`.
+Full command names remain available: `init`, `solve`, and `clean`
+(short aliases: `i`, `s`, `c`). To work from another directory, use
+`alice s /path/to/challenge`.
 
 To use multiple agents for one challenge:
 
@@ -44,7 +43,7 @@ To use multiple agents for one challenge:
 alice s --multi-agent              # Supervisor + up to 2 Solvers + Verifier.
 alice s --workers 4                # Enable team mode with up to 4 Solvers.
 alice s --workers 1                # One Solver at a time, with a Verifier.
-alice r                            # Restores the saved single/team mode.
+alice s                            # Automatically resumes an interrupted single/team run.
 ```
 
 `--workers N` also enables team mode; `N` ranges from 1 to 4. The default
@@ -78,7 +77,7 @@ description: |-
   Flag format: flag{...}
 
 limits:
-  max_steps: 50
+  max_steps: 100
   command_timeout_sec: 600
   max_output_chars: 50000
 
@@ -225,34 +224,48 @@ Cases.
 
 ## Durable Execution and Resume
 
-Resume the latest run from the challenge directory, or select a challenge:
+Simply run `alice s` again from the challenge directory (or pass a directory):
 
 ```bash
-alice r
-alice r /path/to/challenge
+alice s
+alice s /path/to/challenge
 ```
 
-To select an older run, use its path, directory name, or `run_id`:
+`alice s` inspects the latest saved run automatically:
+
+- If the latest run was interrupted (e.g. `Ctrl-C` or transient error) and
+  `challenge.yml`, attachments, and sandbox configuration have not changed, it
+  resumes from the saved checkpoint (preserving the saved model, limits,
+  language, planning settings, and single/team mode).
+- If `challenge.yml` changed (such as an updated remote address or hint), you
+  passed new CLI flags (such as `--workers 4` or `--model`), or the previous
+  run finished without a flag, it starts a new run while reusing saved memory,
+  `alice-notes.md`, and prior solve scripts.
+- If the latest run already succeeded with a flag, it prints the saved result
+  without calling the model again. Pass `--new` (or run `alice c --runs`) to
+  start over.
+- If the latest run is `recovery_blocked`, it stops and warns you instead of
+  silently starting a new run; inspect the workspace and target first, then
+  pass `--new` (or run `alice c --runs`).
+
+To force a fresh run or explicitly resume a specific older run by path,
+directory name, or `run_id`:
 
 ```bash
-alice resume /path/to/challenge/.alice/runs/20261021_120000
-alice resume 20261021_120000 --workdir /path/to/challenge
-alice resume <run_id> --workdir /path/to/challenge
+alice s --new
+alice s --run /path/to/challenge/.alice/runs/20261021_120000
+alice s /path/to/challenge --run 20261021_120000
+alice s /path/to/challenge --run <run_id>
 ```
 
-Resume restores the saved model, limits, language, planning settings, and
-single/team mode. For teams, resume the parent run; it also restores worker
-limits and child progress. Existing workspace edits are preserved, and new
-files in the challenge directory are not imported.
+For teams, resuming the parent restores worker limits and child progress.
+Existing workspace edits are preserved, and new files in the challenge directory
+are not imported into a resumed checkpoint.
 
-The default selects the latest run without falling back to older runs if it
-is invalid. Completed runs return saved results without executing tools again,
-after checking ownership and saved evidence.
-
-Before continuing an unfinished run, recovery checks the original attachments,
-configuration, model settings, and executor identity. Changes can block resume,
-including comments or formatting in `challenge.yml` and changes to a previously
-used sandbox image.
+Before resuming an unfinished checkpoint, recovery checks the original
+attachments, configuration, model settings, and executor identity. With
+explicit `--run`, any mismatch blocks resume; with plain `alice s`, an
+environment mismatch starts a new run carrying over saved memory.
 
 Completed tool results are reused. If a tool started but no result was saved,
 recovery stops with `recovery_blocked` rather than repeating an operation with
@@ -280,7 +293,7 @@ and asks an independent Verifier to check candidate solutions.
 | `--max-steps` / `limits.max_steps` | Solving step budget. | Supervisor decision budget; subtasks have separate budgets. |
 | `--planning-steps` | Initial planning budget. | No separate planning phase; the Supervisor maintains the plan. |
 | `--model` / `model.name` | Solver model configuration. | Same model configuration for all roles. |
-| `alice r` | Resume the saved run. | Resume the parent and its children; no team flag needed. |
+| `alice s` (again) | Resumes an interrupted run, or starts a new run if config changed. | Resumes the interrupted parent and children; no team flag needed. |
 
 `--workers` counts Solvers only. Solver subtasks default to 12 steps and a
 300-second soft deadline per execution attempt, assigned by the Supervisor.

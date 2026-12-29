@@ -66,7 +66,7 @@ class Remote(BaseModel):
 class Limits(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    max_steps: int = Field(default=50, ge=1, le=500)
+    max_steps: int = Field(default=100, ge=1, le=500)
     command_timeout_sec: int = Field(default=600, ge=1, le=3600)
     max_output_chars: int = Field(default=50000, ge=1000, le=500000)
 
@@ -229,7 +229,7 @@ description: |-
   Flag format: flag{{...}}
 
 limits:
-  max_steps: 50
+  max_steps: 100
   command_timeout_sec: 600
   max_output_chars: 50000
 

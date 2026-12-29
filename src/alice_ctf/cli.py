@@ -5,15 +5,18 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from langgraph.checkpoint.sqlite import SqliteSaver
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
@@ -206,6 +209,14 @@ def solve(
         int | None,
         typer.Option("--workers", min=1, max=4, help="Maximum concurrent Solvers (default: 2); also enables multi-agent mode."),
     ] = None,
+    new_run: Annotated[
+        bool,
+        typer.Option("--new", help="Start a fresh run instead of resuming the latest unfinished or solved run."),
+    ] = False,
+    run: Annotated[
+        str | None,
+        typer.Option("--run", help="Explicitly resume a specific saved run path, directory name, or run_id."),
+    ] = None,
     fake_llm_response: Annotated[
         str | None,
         typer.Option(
@@ -215,9 +226,56 @@ def solve(
         ),
     ] = None,
 ) -> None:
-    """Solve one challenge, optionally with a team of agents."""
+    """Solve one challenge, automatically resuming an unfinished run when safe."""
     language = load_config().language
     workdir = workdir.resolve()
+    has_override_flags = any([
+        schema is not None,
+        model is not None,
+        max_steps is not None,
+        planning_steps is not None,
+        multi_agent,
+        workers is not None,
+    ])
+
+    if run is not None:
+        if new_run or has_override_flags:
+            console.print(
+                _message(
+                    language,
+                    en="Cannot combine --run with --new or new-run configuration options (--schema, --model, --max-steps, --planning-steps, --multi-agent, --workers).",
+                    zh="不能同时使用 --run 与 --new 或新运行配置参数（--schema、--model、--max-steps、--planning-steps、--multi-agent、--workers）。",
+                ),
+                style="red",
+                markup=False,
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2)
+        _resume_saved_run(
+            run=run,
+            workdir=workdir,
+            fake_llm_response=fake_llm_response,
+            language=language,
+            explicit=True,
+        )
+        return
+
+    executor = DockerExecutor()
+    if not new_run and not has_override_flags:
+        decision = _decide_auto_resume(workdir=workdir, executor=executor, language=language)
+        if decision.action == "resume" and decision.run_dir is not None:
+            _resume_saved_run(
+                run=str(decision.run_dir),
+                workdir=workdir,
+                fake_llm_response=fake_llm_response,
+                language=language,
+                explicit=False,
+                executor=executor,
+            )
+            return
+        if decision.notice:
+            console.print(decision.notice, style="cyan", markup=False, soft_wrap=True)
+
     challenge = load_challenge(workdir, schema.resolve() if schema else None)
     if model:
         challenge.model.name = model
@@ -225,7 +283,6 @@ def solve(
         challenge.limits.max_steps = max_steps
 
     llm = StaticLLMClient(fake_llm_response) if fake_llm_response else create_llm_client(challenge.model)
-    executor = DockerExecutor()
     loop_kwargs = {}
     if planning_steps is not None:
         loop_kwargs["planning_steps"] = planning_steps
@@ -250,24 +307,136 @@ def solve(
     _run_and_report(loop, challenge=challenge, challenge_dir=workdir, language=language)
 
 
-@app.command("r")
-@app.command()
-def resume(
-    run: Annotated[
-        str | None,
-        typer.Argument(help="Challenge directory or saved run path/name/ID. Defaults to the latest run here."),
-    ] = None,
-    workdir: Annotated[
-        Path,
-        typer.Option("--workdir", "-w", help="Challenge directory used to look up a run name or run_id."),
-    ] = Path("."),
-    fake_llm_response: Annotated[
-        str | None,
-        typer.Option("--fake-llm-response", help="Testing hook: fixed JSON model response.", hidden=True),
-    ] = None,
+@dataclass(frozen=True)
+class _SavedRunStatus:
+    finished: bool
+    solved: bool
+    blocked: bool
+
+
+@dataclass(frozen=True)
+class _AutoResumeDecision:
+    action: str  # "resume" or "new"
+    run_dir: Path | None = None
+    notice: str | None = None
+
+
+def _has_running_tool_execution(run_dir: Path) -> bool:
+    db_paths = [run_dir / "executions.sqlite", *run_dir.glob("agents/*/run/executions.sqlite")]
+    for db_path in db_paths:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            continue
+        try:
+            connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+            try:
+                row = connection.execute(
+                    "SELECT 1 FROM tool_executions WHERE status = 'running' LIMIT 1"
+                ).fetchone()
+                if row is not None:
+                    return True
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            continue
+    return False
+
+
+def _inspect_saved_run(run_dir: Path) -> _SavedRunStatus:
+    state_json: dict | None = None
+    state_path = run_dir / "state.json"
+    if state_path.is_file():
+        try:
+            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state_json = loaded
+        except (OSError, json.JSONDecodeError):
+            state_json = None
+
+    blocked = (
+        (state_json is not None and state_json.get("status") == "recovery_blocked")
+        or _has_running_tool_execution(run_dir)
+    )
+
+    run_state: dict | None = None
+    checkpoint_path = run_dir / "checkpoints.sqlite"
+    if checkpoint_path.is_file() and checkpoint_path.stat().st_size > 0:
+        try:
+            with SqliteSaver.from_conn_string(str(checkpoint_path)) as saver:
+                saved = saver.get_tuple({"configurable": {"thread_id": run_dir.name}})
+                if saved is not None:
+                    candidate = saved.checkpoint.get("channel_values", {}).get("run")
+                    if isinstance(candidate, dict):
+                        run_state = candidate
+        except Exception:
+            run_state = None
+
+    source = run_state if run_state is not None else state_json
+    if source is None:
+        return _SavedRunStatus(finished=False, solved=False, blocked=blocked)
+
+    finished = source.get("next_node") == "end" or source.get("phase") == "finished"
+    solved = finished and bool(source.get("flag"))
+    return _SavedRunStatus(finished=finished, solved=solved, blocked=blocked)
+
+
+def _decide_auto_resume(*, workdir: Path, executor: DockerExecutor, language) -> _AutoResumeDecision:
+    latest_dir = _latest_run_dir_or_none(workdir)
+    if latest_dir is None:
+        return _AutoResumeDecision(action="new")
+    if not (latest_dir / "manifest.json").is_file() or not (latest_dir / "checkpoints.sqlite").is_file():
+        return _AutoResumeDecision(action="new")
+    try:
+        manifest = RunManifest.load(latest_dir)
+    except (OSError, ValueError, EnvironmentMismatchError):
+        return _AutoResumeDecision(action="new")
+
+    status = _inspect_saved_run(latest_dir)
+    if status.blocked:
+        return _AutoResumeDecision(action="resume", run_dir=latest_dir)
+    if status.solved:
+        return _AutoResumeDecision(action="resume", run_dir=latest_dir)
+    if status.finished:
+        return _AutoResumeDecision(
+            action="new",
+            notice=_message(
+                language,
+                en="Previous run finished without a flag; starting a new run with saved memory.",
+                zh="上次运行未解出 flag；正在携带已保存的记忆开启新一轮运行。",
+            ),
+        )
+
+    validate = getattr(manifest, "validate", None)
+    if callable(validate):
+        try:
+            validate(
+                executor=executor,
+                challenge=Challenge.model_validate(manifest.challenge),
+                challenge_dir=workdir,
+                work_dir=Path(getattr(manifest, "work_dir", latest_dir / "work")),
+                language=manifest.language,
+                planning_steps=manifest.planning_steps,
+            )
+        except EnvironmentMismatchError as exc:
+            return _AutoResumeDecision(
+                action="new",
+                notice=_message(
+                    language,
+                    en=f"Previous unfinished run cannot be resumed ({exc}); starting a new run with saved memory.",
+                    zh=f"上次未完成的运行因环境变化无法直接续跑（{exc}）；正在携带已保存的记忆开启新一轮运行。",
+                ),
+            )
+    return _AutoResumeDecision(action="resume", run_dir=latest_dir)
+
+
+def _resume_saved_run(
+    *,
+    run: str | None,
+    workdir: Path,
+    fake_llm_response: str | None,
+    language,
+    explicit: bool,
+    executor: DockerExecutor | None = None,
 ) -> None:
-    """Resume the latest run in this challenge, or select a saved run."""
-    language = load_config().language
     resume_context: dict[str, bool] = {}
 
     def on_event(event, payload):
@@ -276,7 +445,7 @@ def resume(
         _print_event(event, payload, language)
 
     try:
-        run_dir = _resolve_run_dir(run, workdir.resolve())
+        run_dir = _resolve_run_dir(run, workdir)
         if not (run_dir / "manifest.json").is_file() or not (run_dir / "checkpoints.sqlite").is_file():
             raise ValueError(_message(
                 language,
@@ -299,7 +468,7 @@ def resume(
             challenge=challenge,
             challenge_dir=challenge_dir,
             llm=llm,
-            executor=DockerExecutor(),
+            executor=executor or DockerExecutor(),
             logger=RunLogger(run_dir),
             planning_steps=manifest.planning_steps,
             on_plan=lambda plan: _print_plan(plan, language),
@@ -312,7 +481,18 @@ def resume(
         console.print(_message(language, en="Cannot resume:", zh="无法恢复："), str(exc), style="red", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from None
 
-    console.print(_message(language, en="Resuming run:", zh="恢复运行："), str(run_dir), style="cyan", markup=False, soft_wrap=True)
+    hint_suffix = "" if explicit else _message(
+        language,
+        en=" (use --new to start fresh)",
+        zh="（如需重新开始请加 --new）",
+    )
+    console.print(
+        _message(language, en="Resuming run:", zh="恢复运行："),
+        f"{run_dir}{hint_suffix}",
+        style="cyan",
+        markup=False,
+        soft_wrap=True,
+    )
     _run_and_report(loop, challenge=challenge, challenge_dir=challenge_dir, language=language, resume_context=resume_context)
 
 
@@ -336,15 +516,11 @@ class _DeferredLLMClient:
         return self.client.complete(messages, **kwargs)
 
 
-def _latest_run_dir(workdir: Path) -> Path:
-    """Choose once, before validation; never silently fall back to an older run."""
+def _latest_run_dir_or_none(workdir: Path) -> Path | None:
     runs_dir = workdir / ".alice" / "runs"
     candidates = [path for path in runs_dir.iterdir() if path.is_dir()] if runs_dir.is_dir() else []
     if not candidates:
-        command = "alice s"
-        if workdir != Path.cwd().resolve():
-            command += " " + shlex.quote(str(workdir))
-        raise ValueError(f"No saved runs in {workdir}. Start a new solve with: {command}")
+        return None
 
     def created_key(path: Path) -> tuple[float, int, str]:
         # Standard names encode creation time. Their mtime changes on resume.
@@ -359,6 +535,17 @@ def _latest_run_dir(workdir: Path) -> Path:
         return path.stat().st_mtime, 0, path.name
 
     return max(candidates, key=created_key).resolve()
+
+
+def _latest_run_dir(workdir: Path) -> Path:
+    """Choose once, before validation; never silently fall back to an older run."""
+    latest = _latest_run_dir_or_none(workdir)
+    if latest is None:
+        command = "alice s"
+        if workdir != Path.cwd().resolve():
+            command += " " + shlex.quote(str(workdir))
+        raise ValueError(f"No saved runs in {workdir}. Start a new solve with: {command}")
+    return latest
 
 
 def _resolve_run_dir(run: str | None, workdir: Path) -> Path:
@@ -400,7 +587,7 @@ def _resolve_run_dir(run: str | None, workdir: Path) -> Path:
     raise ValueError(f"Run not found: {run} (searched {runs_dir})")
 
 
-def _print_resume_hint(loop: AgentLoop, language) -> None:
+def _print_resume_hint(loop: AgentLoop, language, *, blocked: bool = False) -> None:
     run_dir = loop.logger.run_dir.resolve()
     console.print(_message(language, en="Run directory:", zh="运行目录："), str(run_dir), markup=False, soft_wrap=True)
     challenge_dir = getattr(loop, "challenge_dir", None)
@@ -411,9 +598,17 @@ def _print_resume_hint(loop: AgentLoop, language) -> None:
             use_latest = _latest_run_dir(challenge_dir) == run_dir
         except (OSError, ValueError):
             pass
+    if blocked:
+        console.print(
+            _message(language, en="Start fresh after inspecting:", zh="检查后重新开始："),
+            "alice s --new" if use_latest else f"alice s {shlex.quote(str(challenge_dir))} --new" if challenge_dir else "alice s --new",
+            markup=False,
+            soft_wrap=True,
+        )
+        return
     console.print(
         _message(language, en="Resume with:", zh="恢复命令："),
-        "alice r" if use_latest else f"alice resume {shlex.quote(str(run_dir))}",
+        "alice s" if use_latest else f"alice s --run {shlex.quote(str(run_dir))}",
         markup=False,
         soft_wrap=True,
     )
@@ -441,8 +636,8 @@ def _run_and_report(
         if resume_context and resume_context.get("completed"):
             console.print(_message(
                 language,
-                en="This run was already complete; saved results were reused.",
-                zh="该运行已完成，已复用保存的结果。",
+                en="This run was already complete; saved results were reused. Use 'alice s --new' or 'alice c --runs' to start over.",
+                zh="该运行已完成，已复用保存的结果。如需重新解题，请使用 alice s --new 或先运行 alice c --runs。",
             ))
             return
         try:
@@ -471,7 +666,8 @@ def _run_and_report(
             en="Recovery stopped. Check the saved run and environment before retrying; uncertain tool effects are not replayed automatically.",
             zh="恢复已停止。请先检查保存的运行和环境；结果未知的工具操作不会自动重放。",
         ), style="yellow")
-    if result.status in {"interrupted", "error", "recovery_blocked"}:
+        _print_resume_hint(loop, language, blocked=True)
+    elif result.status in {"interrupted", "error"}:
         _print_resume_hint(loop, language)
 
     if result.status not in {"success", "done"}:

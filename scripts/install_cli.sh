@@ -100,7 +100,7 @@ if [[ ! "$command_path" -ef "$launcher" ]]; then
 fi
 
 printf 'Installed: %s\n' "$command_path"
-printf 'Usage (inside a challenge directory):\n  alice s\n  alice r\n'
+printf 'Usage (inside a challenge directory):\n  alice i\n  alice s\n'
 resolved_command=$(command -v alice || true)
 if [[ -z "$resolved_command" ]] || [[ ! "$resolved_command" -ef "$launcher" ]]; then
     if [[ -n "$resolved_command" ]]; then

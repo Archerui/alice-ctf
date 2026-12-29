@@ -89,9 +89,9 @@ def test_launcher_follows_relative_symlink_chain(checkout: Path, tmp_path: Path)
     (bin_dir / "alice").symlink_to("intermediate")
     env = environment(tmp_path)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    result = subprocess.run(["alice", "resume", "."], cwd=tmp_path, env=env, check=False)
+    result = subprocess.run(["alice", "solve", "."], cwd=tmp_path, env=env, check=False)
     assert result.returncode == 0
-    assert records(env)[0] == {"args": ["-m", "alice_ctf", "resume", "."], "cwd": str(tmp_path)}
+    assert records(env)[0] == {"args": ["-m", "alice_ctf", "solve", "."], "cwd": str(tmp_path)}
 
 
 def test_launcher_missing_environment_explains_setup(checkout: Path, tmp_path: Path) -> None:
@@ -203,7 +203,7 @@ def test_installer_reports_command_shadowed_earlier_on_path(checkout: Path, tmp_
     assert f"currently takes precedence: {old_command}" in result.stdout
     assert f'export PATH={bin_dir}:"$PATH"' in result.stdout
     assert "hash -r" in result.stdout
-    assert "alice s\n  alice r" in result.stdout
+    assert "alice i\n  alice s" in result.stdout
     assert old_command.read_text() == "#!/usr/bin/env bash\nexit 7\n"
     assert (bin_dir / "alice").resolve() == checkout / "alice"
 

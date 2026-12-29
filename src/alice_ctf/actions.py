@@ -48,6 +48,61 @@ AgentAction = Annotated[
 
 ACTION_ADAPTER = TypeAdapter(AgentAction)
 
+_DSML_TAG = r"(?:\uff5c|\|)+DSML(?:\uff5c|\|)+"
+_DSML_INVOKE_RE = re.compile(
+    rf"<{_DSML_TAG}\s+invoke\s+name=\"([^\"]+)\"\s*>(.*?)</{_DSML_TAG}\s+invoke\s*>",
+    re.DOTALL,
+)
+_DSML_PARAM_RE = re.compile(
+    rf"<{_DSML_TAG}\s+parameter\s+name=\"([^\"]+)\"(?:\s+string=\"(true|false)\")?\s*>(.*?)</{_DSML_TAG}\s+parameter\s*>",
+    re.DOTALL,
+)
+_DIRECT_ACTION_NAMES = {
+    "run_command",
+    "call_tool",
+    "set_plan",
+    "submit_flag",
+    "finish",
+    "finish_worker",
+    "finish_verification",
+    "dispatch",
+    "verify",
+    "cancel",
+}
+
+
+def parse_dsml_action(text: str) -> dict[str, Any] | None:
+    """Parse DeepSeek native DSML tool-call markup into an action dictionary."""
+    match = _DSML_INVOKE_RE.search(text)
+    if not match:
+        return None
+    name = match.group(1).strip()
+    body = match.group(2)
+    params: dict[str, Any] = {}
+    for param in _DSML_PARAM_RE.finditer(body):
+        key = param.group(1).strip()
+        is_string = param.group(2)
+        raw_value = param.group(3)
+        if is_string == "false":
+            try:
+                value: Any = json.loads(raw_value.strip())
+            except json.JSONDecodeError:
+                value = raw_value
+        else:
+            value = raw_value
+        params[key] = value
+    if name in _DIRECT_ACTION_NAMES:
+        return {"action": name, **params}
+    rationale = params.pop("rationale", "")
+    if not isinstance(rationale, str):
+        rationale = str(rationale)
+    return {
+        "action": "call_tool",
+        "tool": name,
+        "arguments": params,
+        "rationale": rationale,
+    }
+
 
 def extract_json_object(text: str) -> str:
     stripped = text.strip()
@@ -78,6 +133,15 @@ def iter_json_objects(text: str):
 
 def parse_action(text: str) -> AgentAction:
     errors: list[Exception] = []
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        dsml = parse_dsml_action(text)
+        if dsml is not None:
+            try:
+                return ACTION_ADAPTER.validate_python(dsml)
+            except Exception as exc:
+                errors.append(exc)
+
     try:
         data = json.loads(extract_json_object(text))
         return ACTION_ADAPTER.validate_python(data)
