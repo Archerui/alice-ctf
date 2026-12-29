@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import pytest
 
 from alice_ctf.executor import (
+    BUILD_CACHE_PRUNE_UNTIL,
     DockerExecutor,
+    MANAGED_CONTAINER_LABEL,
     SANDBOX_HASH_LABEL,
     docker_network_mode,
     sandbox_context_hash,
@@ -81,6 +83,8 @@ def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, netw
     name = command[command.index("--name") + 1]
     assert commands[1] == ["docker", "start", "--attach", name]
     assert commands[2] == ["docker", "rm", "--force", name]
+    assert "--label" in command
+    assert MANAGED_CONTAINER_LABEL in command
     assert command[command.index("--network") + 1] == network_mode
     assert f"{tmp_path.resolve()}:/work:rw" in command
 
@@ -108,13 +112,96 @@ def test_docker_build_output_is_captured(monkeypatch) -> None:
     executor = DockerExecutor()
     executor.ensure_image()
 
-    build_kwargs = calls[1][1]
-    build_command = calls[1][0]
+    build_call = next((cmd, kw) for cmd, kw in calls if cmd[:2] == ["docker", "build"])
+    build_command, build_kwargs = build_call
     assert "--label" in build_command
     assert any(part.startswith(f"{SANDBOX_HASH_LABEL}=") for part in build_command)
     assert build_kwargs["stdout"] is not None
     assert build_kwargs["stderr"] is not None
     assert build_kwargs["check"] is False
+
+
+def test_ensure_image_reaps_stale_exited_managed_containers(monkeypatch) -> None:
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if command[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=0, stdout="dead1\ndead2\n", stderr="")
+        if command[:3] == ["docker", "image", "inspect"]:
+            # Return matching context hash so no rebuild is needed.
+            from importlib import resources
+            with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
+                return SimpleNamespace(returncode=0, stdout=sandbox_context_hash(sandbox_dir) + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
+
+    executor = DockerExecutor()
+    executor.ensure_image()
+
+    assert [
+        "docker", "ps", "-aq",
+        "--filter", f"label={MANAGED_CONTAINER_LABEL}",
+        "--filter", "status=exited",
+        "--filter", "status=dead",
+    ] in commands
+    assert ["docker", "rm", "--force", "dead1", "dead2"] in commands
+    assert not any(cmd[:2] == ["docker", "build"] for cmd in commands)
+    assert not any(cmd[:2] == ["docker", "builder"] for cmd in commands)
+
+
+def test_ensure_image_cleans_superseded_image_and_stale_cache_on_rebuild(monkeypatch) -> None:
+    commands = []
+    built = {"done": False}
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if command[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[:3] == ["docker", "image", "inspect"]:
+            if "{{.Id}}" in command:
+                image_id = "sha256:new-image" if built["done"] else "sha256:old-image"
+                return SimpleNamespace(returncode=0, stdout=image_id + "\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="stale-hash\n", stderr="")
+        if command[:2] == ["docker", "build"]:
+            built["done"] = True
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
+
+    executor = DockerExecutor()
+    executor.ensure_image()
+
+    assert ["docker", "rmi", "sha256:old-image"] in commands
+    assert [
+        "docker", "builder", "prune", "-f", "--filter", f"until={BUILD_CACHE_PRUNE_UNTIL}",
+    ] in commands
+
+
+def test_ensure_image_ignores_best_effort_cleanup_failures(monkeypatch) -> None:
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "ps"]:
+            raise subprocess.TimeoutExpired(command, 10)
+        if command[:3] == ["docker", "image", "inspect"]:
+            if "{{.Id}}" in command:
+                return SimpleNamespace(returncode=0, stdout="sha256:img\n", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        if command[:2] == ["docker", "build"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[:2] in (["docker", "rmi"], ["docker", "builder"]):
+            raise subprocess.TimeoutExpired(command, 15)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
+
+    executor = DockerExecutor()
+    executor.ensure_image()
+    assert executor._image_ready is True
 
 
 def test_sandbox_context_hash_changes_when_file_changes(tmp_path: Path) -> None:

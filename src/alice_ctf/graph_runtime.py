@@ -258,7 +258,10 @@ class GraphRuntime:
         loop.notebook.ensure_loaded_and_synced()
         loop.notebook.start_run(loop.logger.run_dir.name)
         loop._emit(
-            "run_started", run_dir=loop.logger.run_dir, work_dir=loop.logger.work_dir
+            "run_started",
+            run_dir=loop.logger.run_dir,
+            work_dir=loop.logger.work_dir,
+            phase="planning" if loop.planning_steps > 0 else "solve",
         )
         loop.logger.log(
             "run_started",

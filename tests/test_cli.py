@@ -164,5 +164,5 @@ def test_command_summary_hides_exact_commands() -> None:
     assert "/work" not in summary
 
 
-def test_planning_default_is_fifty_steps() -> None:
-    assert DEFAULT_PLANNING_STEPS == 50
+def test_planning_default_is_disabled() -> None:
+    assert DEFAULT_PLANNING_STEPS == 0

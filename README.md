@@ -157,11 +157,11 @@ model:
 
 ## Solving and Cleanup
 
-By default, a single-agent `solve` run starts with an automatic planning phase.
-Use `--planning-steps 0` to skip it. The agent
-may run a few exploratory commands, prints the selected plan, then starts
-execution without waiting for confirmation. The plan is also saved as `plan.md`
-in the run directory.
+By default, a single-agent `solve` run starts directly in the solve phase
+(`--planning-steps 0`). The agent can still call `set_plan` at any time during
+solving to record or update `plan.md`. Pass `--planning-steps N` (for example
+`--planning-steps 6`) if you want an explicit upfront planning phase before
+solving.
 
 When a challenge is solved, the CLI prints the flag first, then writes
 `writeup.md` and a solve/replay script such as `solve.py` or `solve.sage` into
@@ -173,6 +173,14 @@ the accepted flag, including names such as `solve_flag.py`. If the recorded
 command cannot identify a standalone script, the exported file and writeup
 explicitly mark it as result-only. Helper files and dependencies are not bundled;
 keep the run workspace for reproduction.
+
+Each command runs in a temporary Docker container that is removed immediately
+after execution. On startup, `alice` also best-effort reaps exited/dead
+`alice`-managed containers left by abrupt kills, and whenever the sandbox image
+is rebuilt after a `Dockerfile` update it removes the superseded image ID and
+prunes build cache older than 24h automatically. Manual `clean` is only needed
+when you want to delete run logs or remove the active `alice-sandbox:latest`
+image itself.
 
 Cleanup examples:
 

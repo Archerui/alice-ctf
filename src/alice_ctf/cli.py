@@ -861,7 +861,8 @@ def _print_event(event: str, payload: dict, language) -> None:
         )
         return
     if event == "run_started":
-        emit(f"[cyan]{t(language, 'run_started')}[/cyan]")
+        key = "planning_started" if payload.get("phase") == "planning" else "run_started"
+        emit(f"[cyan]{t(language, key)}[/cyan]")
         return
     if event == "llm_wait":
         phase = phase_name(language, payload["phase"])

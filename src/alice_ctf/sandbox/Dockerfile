@@ -41,6 +41,7 @@ RUN apt-get update \
 
 RUN python3 -m pip install --break-system-packages --no-cache-dir \
         argon2-cffi \
+        cysignals \
         fpylll \
         pwntools \
         pycryptodome \

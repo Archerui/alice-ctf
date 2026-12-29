@@ -47,7 +47,7 @@ from .tools import ToolRegistry
 from .task_context import memory_manager
 from .validation import CandidateValidationResult, parse_candidate_validation
 
-DEFAULT_PLANNING_STEPS = 50
+DEFAULT_PLANNING_STEPS = 0
 MAX_EXACT_COMMAND_REPEATS = 2
 MAX_PASSIVE_INSPECTION_STREAK = 8
 MAX_LIVE_PROTOCOL_PASSIVE_STREAK = 2

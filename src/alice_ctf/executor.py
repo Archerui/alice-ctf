@@ -17,6 +17,8 @@ from .schema import Remote
 
 DEFAULT_IMAGE_NAME = "alice-sandbox:latest"
 SANDBOX_HASH_LABEL = "alice.sandbox_hash"
+MANAGED_CONTAINER_LABEL = "alice.managed=true"
+BUILD_CACHE_PRUNE_UNTIL = "24h"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -104,10 +106,12 @@ class DockerExecutor:
         if self._image_ready:
             return
         self.ensure_available()
+        _reap_stale_managed_containers()
         with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
             context_hash = sandbox_context_hash(sandbox_dir)
             image_hash = inspect_image_context_hash(self.image_name)
             if image_hash != context_hash:
+                previous_image_id = _inspect_image_id(self.image_name)
                 build = subprocess.run(
                     [
                         "docker",
@@ -129,6 +133,11 @@ class DockerExecutor:
                     output = (build.stdout or "") + (build.stderr or "")
                     output, _ = truncate_text(output, 4000)
                     raise RuntimeError(f"docker build failed:\n{output}")
+                new_image_id = _inspect_image_id(self.image_name)
+                _cleanup_after_image_rebuild(
+                    previous_image_id=previous_image_id,
+                    new_image_id=new_image_id,
+                )
         self._image_ready = True
 
     def run(
@@ -161,6 +170,8 @@ class DockerExecutor:
             "--rm",
             "--name",
             container_name,
+            "--label",
+            MANAGED_CONTAINER_LABEL,
             "--label",
             f"alice.workspace={workdir.resolve()}",
             "--network",
@@ -283,6 +294,98 @@ def _output_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value or ""
+
+
+def _inspect_image_id(image_name: str) -> str | None:
+    try:
+        completed = subprocess.run(
+            ["docker", "image", "inspect", "-f", "{{.Id}}", image_name],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    value = completed.stdout.strip()
+    return value or None
+
+
+def _reap_stale_managed_containers() -> None:
+    """Best-effort cleanup of exited/dead alice containers left by hard kills."""
+    try:
+        listed = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                f"label={MANAGED_CONTAINER_LABEL}",
+                "--filter",
+                "status=exited",
+                "--filter",
+                "status=dead",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+        if listed.returncode != 0:
+            return
+        ids = listed.stdout.split()
+        if not ids:
+            return
+        subprocess.run(
+            ["docker", "rm", "--force", *ids],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        LOGGER.debug("Best-effort stale container cleanup skipped: %s", exc)
+
+
+def _cleanup_after_image_rebuild(
+    *, previous_image_id: str | None, new_image_id: str | None
+) -> None:
+    """Best-effort removal of superseded sandbox image and stale build cache."""
+    if previous_image_id and previous_image_id != new_image_id:
+        try:
+            subprocess.run(
+                ["docker", "rmi", previous_image_id],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            LOGGER.debug("Best-effort old image removal skipped: %s", exc)
+    try:
+        subprocess.run(
+            [
+                "docker",
+                "builder",
+                "prune",
+                "-f",
+                "--filter",
+                f"until={BUILD_CACHE_PRUNE_UNTIL}",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        LOGGER.debug("Best-effort build cache prune skipped: %s", exc)
 
 
 def inspect_image_context_hash(image_name: str) -> str | None:
