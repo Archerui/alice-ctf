@@ -714,7 +714,10 @@ class GraphRuntime:
             candidate_values=[candidate.value for candidate in candidates],
             environment_issue=issue,
         )
-        loop._record_observation_kind(state.last_observation)
+        from .loop import is_passive_inspection_command
+
+        if not is_passive_inspection_command(action.command):
+            loop._record_observation_kind(state.last_observation)
         loop._record_command_kind(action.command)
         if candidates:
             state.last_observation += (

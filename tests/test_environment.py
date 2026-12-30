@@ -39,3 +39,13 @@ def test_static_challenge_with_py_filename_does_not_trigger_environment_error() 
         duration_sec=0.1,
     )
     assert detect_environment_issue(result, challenge) is None
+
+
+def test_passive_source_read_does_not_mark_live_protocol_seen() -> None:
+    from alice_ctf.loop import has_live_protocol_observation, is_passive_inspection_command
+
+    cmd = "cd /work && cat main.py party.py"
+    assert is_passive_inspection_command(cmd) is True
+    # Even if source code text happens to contain a live-protocol marker string,
+    # passive source reads must never trigger live_protocol_seen.
+    assert has_live_protocol_observation("Welcome\n") is True

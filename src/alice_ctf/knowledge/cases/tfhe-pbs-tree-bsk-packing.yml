@@ -1,0 +1,47 @@
+id: "tfhe-pbs-tree-bsk-packing"
+title: "Method Example: Homomorphic LUT Evaluation via TFHE Tree-Based PBS Using Implicit BSK Packing Key"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Evaluate a large public lookup table (e.g. 10-bit / 1024-entry LUT) homomorphically on encrypted radix digits within a tight server timeout by extracting an implicit private packing key from the TFHE bootstrap key (BSK), building a mixed-radix base-8 PBS tree, and compiling the inner blind-rotation NTT loop in C."
+keywords:
+  - "TFHE"
+  - "FHE"
+  - "programmable bootstrapping"
+  - "PBS"
+  - "functional bootstrapping"
+  - "tree bootstrapping"
+  - "packing key"
+  - "blind rotation"
+  - "LWE"
+  - "GLWE"
+  - "LUT"
+observed_features:
+  - "Applicable pattern: interactive server sends encrypted small-radix digits of an unknown index x and asks for encrypted digits of LUT[x] across multiple rounds under a short alarm (e.g. 120s), supplying public BSK and KSK."
+  - "Applicable pattern: LWE parameters have very small noise (to keep deep homomorphic circuits clean) yet high dimension/security (BKZ block size >= 100), and the server enforces anti-forgery checks on returned LWE ciphertexts (zero_cnt, distinct a_i)."
+prerequisites:
+  - "Public BSK, KSK, LUT, and TFHE core specification are provided."
+  - "gcc/g++ is available in the sandbox for compiling the fast blind-rotation core."
+key_insight: "Do NOT chase LWE key recovery when BKZ beta >= 100 and anti-forgery guards signal genuine homomorphic evaluation. Notice that the last component (part == k) of every GGSW entry in BSK[i] encrypts s0[i] * gadget as a GLWE ciphertext under s1 — which IS a free private packing key (LWE -> GLWE polynomial packing). Combine this implicit packing key with a base-8 mixed-radix PBS tree: batch the 1st-layer blind rotations (sharing the same selector e0), pack groups of 8 candidate LWE outputs into spread-out box slots of one GLWE test polynomial, and select via higher digits e1, e2, e3."
+solution_steps:
+  - "Confirm key-recovery infeasibility early and immediately inspect fhe_core.py to verify exact LWE/GLWE dimensions, gadget decomposition (Bgbit, l), key-switch parameters (basebit, t), and noise parameters."
+  - "Generate a small local test keypair via fhe_core.keygen() so every homomorphic primitive (key-switch, blind rotation, sample extract, BSK-derived LWE-to-GLWE packing) can be decrypted and verified with exact noise measurements offline."
+  - "Measure single-PBS rounding error (std ~ sqrt(hw(s0)/12) in 2N=2048 slots) to confirm safe slot width (e.g. base-8 -> 8 values x 128-slot boxes). Re-encode incoming base-4 digits into mixed-radix base-8 digits (e0, e1, e2 in 0..7 and e3 in 0..1) using a small number of PBS + free LWE additions."
+  - "Implement the BSK implicit packing transform: using the part==k GLWE rows of BSK (which encrypt s0[i]*g under s1), key-switch level-1 LWE ciphertexts to level-0 and accumulate weighted polynomial shifts into a GLWE ciphertext whose coefficient boxes hold the 8 candidate messages."
+  - "Batch layer-1 PBS over all 128 higher-digit combinations x 5 output digits (sharing the same e0 rotation factor), then run tree selection with e1, e2, e3 using packed GLWE blind rotations to obtain the 5 encrypted output digits."
+  - "Once 100% verified locally against random inputs (16/16 rounds exact), move the inner blind-rotation polynomial multiplication / external-product loop into a small C shared library compiled with `gcc -O3 -march=native -shared -fPIC` and called via ctypes."
+  - "Load BSK, KSK, and precompute FFT/NTT tables BEFORE connecting to the remote server so setup time does not consume the 120s alarm, then solve all rounds and collect the flag."
+failed_attempts:
+  - "Attempting LWE lattice key recovery on Lvl0_n~622 / Lvl1_n~1024 wastes the entire budget."
+  - "Running 700+ blind rotations per round in pure Python exceeds a 120s remote timeout; compiling the inner external-product loop in C (-O3) brings each round down to ~5-7 seconds."
+verification:
+  status: "unverified"
+  method: "Test the complete evaluator locally against 16 random inputs with a fresh local secret key (verifying exact decryption and anti-forgery guards) and time it to confirm < 100s total before connecting to the remote service."
+  evidence: []
+skill_ids:
+  - "crypto"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "TFHE tree-based programmable bootstrapping with implicit BSK packing key (R3CTF 2026 Encrypted Activation method)"

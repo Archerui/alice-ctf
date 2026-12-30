@@ -3,17 +3,17 @@ name: multivariate-quadratic
 description: "General workflows for multivariate quadratic (MQ) cryptanalysis, UOV oil-subspace recovery, and fast extension-field GF(p^w) algebra in pure Python with python-flint (no SageMath)."
 metadata:
   category: "crypto"
-  keywords: "[\"multivariate quadratic\", \"UOV\", \"oil and vinegar\", \"totally isotropic subspace\", \"isotropic subspace\", \"quadratic form\", \"symmetric matrix\", \"bilinear form\", \"Kipnis-Shamir\", \"pencil determinant\", \"singular locus\", \"Plucker\", \"GF(p^w)\", \"extension field\", \"python-flint\", \"fq_default_ctx\", \"MinRank\"]"
-  source: "{\"type\":\"curated_writeup\",\"reference\":\"General UOV / totally isotropic subspace & GF(p^w) algebra patterns (python-flint)\"}"
+  keywords: "[\"multivariate quadratic\", \"UOV\", \"HFE\", \"HFERP\", \"oil and vinegar\", \"totally isotropic subspace\", \"isotropic subspace\", \"quadratic form\", \"symmetric matrix\", \"bilinear form\", \"Kipnis-Shamir\", \"pencil determinant\", \"singular locus\", \"Plucker\", \"GF(p^w)\", \"extension field\", \"python-flint\", \"fq_default_ctx\", \"MinRank\", \"Support-Minors\", \"msolve\", \"Groebner basis\"]"
+  source: "{\"type\":\"curated_writeup\",\"reference\":\"General UOV / HFERP / MinRank / GF(p^w) algebra patterns (python-flint + msolve)\"}"
   resources: "[]"
 ---
 
-# Multivariate Quadratic & UOV Cryptanalysis (`python-flint`, No SageMath)
+# Multivariate Quadratic, UOV & HFERP Cryptanalysis (`python-flint` + `msolve`, No SageMath)
 
 ## Prerequisites
 
-- The sandbox does **not** have SageMath or Macaulay2, but pre-installs **`python-flint`** with fast C-level finite extension field (`fq_default_ctx`) arithmetic, polynomial GCD, and polynomial root-finding over $\mathbb{F}_{p^w}$ for arbitrary prime power $p^w$.
-- Never waste turns probing for SageMath or implementing slow pure-Python polynomial arithmetic when `python-flint` handles $\mathbb{F}_{p^w}$ natively.
+- The sandbox does **not** have SageMath or Macaulay2, but pre-installs **`python-flint`** (fast C-level $\mathbb{F}_q$ matrix algebra `nmod_mat`, finite extension fields `fq_default_ctx`, polynomial GCD & roots) and **`msolve`** (`/usr/local/bin/msolve`, ultra-fast C Gröbner basis & rational parametrization solver over $\mathbb{F}_p$ and $\mathbb{Q}$).
+- Never waste turns probing for SageMath or implementing slow pure-Python Gröbner bases when `python-flint` + `msolve` handle $\mathbb{F}_q$ MinRank and extension-field systems natively in seconds.
 
 ## Fast $\mathbb{F}_{p^w}$ Setup in `python-flint`
 
@@ -86,3 +86,56 @@ When $N$ is small (e.g. $N \le 14$) and $M$ is small (e.g. $M = 3, 4$), recover 
 - **Characteristic $p$ derivatives**: Always reduce exponents modulo $p$ when differentiating (`ek = e[k] % p`); forgetting `% p` over $\mathbb{F}_3$ or $\mathbb{F}_2$ produces wrong derivatives.
 - **Bilinear vs quadratic form**: In odd characteristic, $B_k = T_k + T_k^\top = 2 T_k$ (for symmetric $T_k$). Check whether the challenge defines off-diagonal entries with or without the factor of $2$.
 - **Exact end-to-end check**: Verify $q_i^\top T_k q_j = 0$ for all $i, j, k$, verify $Q_k(s^*) == y_k$, and verify re-sealing/decryption before submitting.
+
+
+---
+
+## Workflow 2: HFE / HFERP Support-Minors MinRank Attack (`flint.nmod_mat` + `msolve`)
+
+When $m$ public quadratic forms $P_0, \dots, P_{m-1} \in \mathbb{F}_q^{n \times n}$ hide a low-rank extension-field polynomial (e.g. HFE/HFERP where $d$ equations encode $a_0 X^2 + a_1 X^{q+1} + b_0 X + b_1 X^q + c$ over $K = \mathbb{F}_{q^d}$, mixed with $o+r$ UOV equations and $s$ random "plus" equations, scrambled by invertible $U, T$):
+
+1. **Recover the hidden HFE equation subspace & oil subspace in ~1 second (Linearized Support-Minors)**:
+   - Over $K = \mathbb{F}_{q^d}$, the hidden quadratic part $Q = \sum_{k=0}^{m-1} y_k P_k$ has rowspace $\operatorname{span}_K(u, u^q)$ of **rank $\le 2$**.
+   - Select $R$ rows (typically $R = 7\text{–}8$ so $n \binom{R}{3} > m \binom{R}{2}$). For every row triple $(r_0 < r_1 < r_2)$ and every column $j \in [0, n)$, write the bilinear Support-Minors equation:
+     $$c_{r_1, r_2} Q[r_0, j] - c_{r_0, r_2} Q[r_1, j] + c_{r_0, r_1} Q[r_2, j] = 0.$$
+   - Linearize $z_{k,(a,b)} = y_k c_{a,b}$ into an $(n \binom{R}{3}) \times (m \binom{R}{2})$ matrix over $\mathbb{F}_q$ using `flint.nmod_mat(..., q)` and call `.nullspace()`.
+   - Project any $c_{a,b}$-block of the right kernel onto the $m$ coordinates $y_0, \dots, y_{m-1}$: its rowspace has dimension $d$ and equals the **exact HFE equation space** $T_A \in \mathbb{F}_q^{d \times m}$!
+   - Stack the $d$ combined HFE matrices $H_i = \sum_k (T_A)_{i,k} P_k$ vertically and call `.nullspace()`: their common right kernel has dimension $o$ and equals the **exact oil space** $O \in \mathbb{F}_q^{o \times n}$!
+2. **Recover the exact rank-2 extension-field combination using `msolve`**:
+   - Dehomogenize one $y$-variable (e.g. $y_{m-1} = 1$, or restrict $y$ to the $d$-dim HFE space $T_A$ first so there are only $d - 1$ free $y$-variables — **much faster**!) and one Plücker variable ($c_{0,1} = 1$).
+   - Write the bilinear Support-Minors polynomial system in `.ms` format:
+     - Line 1: comma-separated variable names (e.g. `y0, y1, ..., c02, c03, ...`)
+     - Line 2: prime characteristic `q` (e.g. `3`)
+     - Remaining lines: polynomial equations separated by commas (no trailing comma on last line).
+   - Run `msolve -f support.ms -o support.out -t 2` (takes **< 0.5 seconds** when restricted to the $d$-dim HFE space `Hred` on $R=4\text{–}6$ non-oil rows!).
+   - Exact `flint.nmod_mat` + `msolve` parsing snippet (note: `flint.nmod_mat(rows, q).nullspace()` returns `(ns_mat, nullity)` where entries are `nmod` — convert with `int(ns_mat[r, c])`; never apply `% q` directly to an `nmod` object):
+     ```python
+     import ast
+     from flint import fmpz_mod_poly_ctx, fq_default_ctx, fq_default_poly_ctx
+
+     data = ast.literal_eval(open("support.out").read().strip().rstrip(":"))[1]
+     _char, _nv, _dim, _names, _lin, payload = data
+     _one, (elim, den, params) = payload
+     # elim = [deg, coeffs_asc], den = [deg, coeffs_asc], params[i][0] = [deg, coeffs_asc]
+     mod_poly = fmpz_mod_poly_ctx(q)(elim[1])
+     K = fq_default_ctx(modulus=mod_poly, fq_type="FQ_NMOD")
+     Pctx = fq_default_poly_ctx(K)
+     z = K([0, 1])  # generator of GF(q^d)
+     def eval_p(coeffs):
+         acc, zp = K(0), K(1)
+         for c in coeffs:
+             if c % q:
+                 acc += K(c % q) * zp
+             zp *= z
+         return acc
+     den_val = eval_p(den[1])
+     vals = [(-eval_p(entry[0][1])) * den_val.inverse() for entry in params]
+     # vals[:d-1] + [K(1)] are the HFE combination coefficients y_0..y_{d-1} in K!
+     ```
+3. **Recover the linear form $u \in K^n$ via Frobenius invariance**:
+   - Form $Q = \sum y_k P_k \in K^{n \times n}$ (verify $\operatorname{rank}(Q) = 2$) and extract its 2D rowspace basis $(r_0, r_1)$.
+   - Since $u \in \operatorname{span}_K(r_0, r_1)$ satisfies $u^q \in \operatorname{span}_K(r_0, r_1)$, write $u = r_0 + t r_1$; then $(r_0 + t r_1)^q = r_0^q + s r_1^q \in \operatorname{span}_K(r_0, r_1)$ is a **linear** system over $K$ in $(s, \alpha, \beta)$ where $s = t^q$! Solve it, invert Frobenius via $t = s^{q^{d-1}}$, and obtain $u = r_0 + t r_1$.
+   - Solve small 2-variable linear systems over $K$ for $(a_0, a_1)$ from $Q = a_0 u^\top u + \frac{a_1}{2}(u^\top u^q + (u^q)^\top u)$ and $(b_0, b_1)$ from $\ell = b_0 u + b_1 u^q$.
+4. **Recover UOV equations and invert ciphertexts**:
+   - Form the $m \times \binom{o+1}{2}$ matrix $D$ whose row $k$ lists the upper-triangular entries of $O P_k O^\top$; its left kernel (dimension $d + o + r$) modulo $T_A$ yields the $o + r$ UOV output combinations (which have no oil-times-oil terms!).
+   - For each ciphertext block $ct$: evaluate target $T_{\text{hfe}} = \sum y_k ct_k \in K$, find all roots of $a_1 X^{q+1} + b_1 X^q + a_0 X^2 + b_0 X + c - T_{\text{hfe}} = 0$ via `Pctx(poly).roots()`, pick a base-field preimage $x_0$ of $u \cdot x_0 = X$, solve the linear system in the $o$ oil coordinates using the UOV combinations, and verify against all $m$ public equations!

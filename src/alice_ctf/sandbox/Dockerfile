@@ -27,6 +27,7 @@ RUN apt-get update \
         libopenblas-dev \
         ltrace \
         make \
+        msolve \
         nano \
         ncurses-term \
         netcat-openbsd \
