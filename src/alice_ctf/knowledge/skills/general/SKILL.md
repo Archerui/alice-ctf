@@ -22,7 +22,7 @@ Use when starting a challenge, replanning, or looking for a stable solution path
 6. After two failed attempts with no new evidence, revisit the prompt, ruled-out hypotheses, and category clues; move to `unknown` or the appropriate specialized Skill.
 
 ## Executor Constraints
-Each command currently runs in a separate temporary Docker container. Do not rely on a background PID, persistent process, or TCP session across tool calls. Put interactions that require one connection in a single synchronous script with a timeout. This corrects the background-task advice in lines 20–22 of the old source; no background-task tool has been implemented.
+Each command currently runs in a separate temporary Docker container. Do not rely on a background PID, persistent process, or TCP session across tool calls. Put interactions that require one connection in a single synchronous script with a timeout. This corrects the background-task advice in lines 20–22 of the old source; no background-task tool has been implemented. When outbound network access is enabled, keep external lookups to general techniques, papers, and tool docs rather than searching for original challenge repositories or writeups; when running offline (`--network none` or an internal network), rely exclusively on local analysis and pre-installed tools without retrying external hosts.
 
 ## Verification and Failure Handling
 Save inputs, exact commands, stdout/stderr artifacts, and the basis for verification. A successful script exit only means the script completed; neither its exit status nor a model's judgment verifies a flag. Check available tools and state concrete limits when dependencies are missing. Recollect environment-dependent evidence after remote state changes.

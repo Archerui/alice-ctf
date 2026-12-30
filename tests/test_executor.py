@@ -65,7 +65,7 @@ def test_docker_executor_runs_as_host_user(monkeypatch, tmp_path: Path) -> None:
     assert "1234:5678" in captured["command"]
 
 
-@pytest.mark.parametrize("network_mode", ["none", "bridge"])
+@pytest.mark.parametrize("network_mode", ["none", "bridge", "alice-blind-net"])
 def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, network_mode):
     commands = []
 
@@ -313,3 +313,9 @@ def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_p
         except ValueError:
             with pytest.raises(RuntimeError, match="Cannot clean up sandbox container alice-command-"):
                 executor.run("true", tmp_path, Remote(), 1, 1000)
+
+
+@pytest.mark.parametrize("bad_network", ["", "   ", "host", "HOST", "container:target", "--privileged", "bad name"])
+def test_docker_executor_rejects_unsafe_network_modes(bad_network: str) -> None:
+    with pytest.raises(ValueError, match="network_mode"):
+        DockerExecutor(network_mode=bad_network)

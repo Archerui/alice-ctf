@@ -209,6 +209,13 @@ def solve(
         int | None,
         typer.Option("--workers", min=1, max=4, help="Maximum concurrent Solvers (default: 2); also enables multi-agent mode."),
     ] = None,
+    network: Annotated[
+        str | None,
+        typer.Option(
+            "--network",
+            help="Docker network for sandbox commands: bridge (default), none (offline), or a custom Docker network name (e.g. an --internal network).",
+        ),
+    ] = None,
     new_run: Annotated[
         bool,
         typer.Option("--new", help="Start a fresh run instead of resuming the latest unfinished or solved run."),
@@ -236,6 +243,7 @@ def solve(
         planning_steps is not None,
         multi_agent,
         workers is not None,
+        network is not None,
     ])
 
     if run is not None:
@@ -243,8 +251,8 @@ def solve(
             console.print(
                 _message(
                     language,
-                    en="Cannot combine --run with --new or new-run configuration options (--schema, --model, --max-steps, --planning-steps, --multi-agent, --workers).",
-                    zh="不能同时使用 --run 与 --new 或新运行配置参数（--schema、--model、--max-steps、--planning-steps、--multi-agent、--workers）。",
+                    en="Cannot combine --run with --new or new-run configuration options (--schema, --model, --max-steps, --planning-steps, --multi-agent, --workers, --network).",
+                    zh="不能同时使用 --run 与 --new 或新运行配置参数（--schema、--model、--max-steps、--planning-steps、--multi-agent、--workers、--network）。",
                 ),
                 style="red",
                 markup=False,
@@ -260,7 +268,11 @@ def solve(
         )
         return
 
-    executor = DockerExecutor()
+    try:
+        executor = DockerExecutor(network_mode=network) if network is not None else DockerExecutor()
+    except ValueError as exc:
+        console.print(str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2) from None
     if not new_run and not has_override_flags:
         decision = _decide_auto_resume(workdir=workdir, executor=executor, language=language)
         if decision.action == "resume" and decision.run_dir is not None:
@@ -464,11 +476,18 @@ def _resume_saved_run(
             if fake_llm_response is not None:
                 loop_kwargs["llm_factory"] = lambda *_args, **_kwargs: StaticLLMClient(fake_llm_response)
         loop_class = _create_team_loop if team_config is not None else AgentLoop
+        saved_network = "bridge"
+        exec_id = getattr(manifest, "executor_identity", None)
+        if isinstance(exec_id, dict):
+            exec_cfg = exec_id.get("configuration")
+            if isinstance(exec_cfg, dict) and isinstance(exec_cfg.get("network"), str):
+                saved_network = exec_cfg["network"]
+        default_executor = DockerExecutor(network_mode=saved_network) if saved_network != "bridge" else DockerExecutor()
         loop = loop_class(
             challenge=challenge,
             challenge_dir=challenge_dir,
             llm=llm,
-            executor=executor or DockerExecutor(),
+            executor=executor or default_executor,
             logger=RunLogger(run_dir),
             planning_steps=manifest.planning_steps,
             on_plan=lambda plan: _print_plan(plan, language),

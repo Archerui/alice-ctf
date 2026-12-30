@@ -43,8 +43,10 @@ RUN python3 -m pip install --break-system-packages --no-cache-dir \
         argon2-cffi \
         cysignals \
         fpylll \
+        numpy \
         pwntools \
         pycryptodome \
+        python-flint \
         requests \
         z3-solver \
     && printf '#!/usr/bin/env bash\npython3 -m pwnlib.commandline.checksec "$@"\n' > /usr/local/bin/checksec \

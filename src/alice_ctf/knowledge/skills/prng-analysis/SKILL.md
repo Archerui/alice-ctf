@@ -17,7 +17,7 @@ Use when a program has a reproducible pseudorandom generator and exposes outputs
 1. Establish the exact generator, output width, order, truncation method, and whether samples belong to the same state sequence from source code and collection method.
 2. Consecutive LCG outputs may reveal modulus, multiplier, and increment. A full set of 624 MT19937 outputs can reconstruct its state; do not extend that conclusion directly to truncated outputs.
 3. Enumerate time seeds only within a reasonable window supplied by the challenge. Model Python random, C rand, Java Random, xorshift, LFSR, and middle-square according to their respective implementations.
-4. For partial-bit or truncated outputs, build z3 modular equations from the source code instead of guessing the full state first.
+4. For partial-bit or truncated outputs, build z3 modular equations only for bit-linear/small-width generators; for truncated linear recurrences over $\mathbb{Z}/m\mathbb{Z}$ (including unknown modulus/coefficients) or 128/256-bit self-XOR / bit-rotated power-of-2 LCGs, Z3/SMT times out — load `lattice-cryptanalysis` (`references/truncated-recurrence.md` or `references/lcg-2adic-lattice.md`) instead.
 
 ## Verification and Failure Handling
 Check predictions against real outputs withheld from recovery. Check for skipped draws, resets, or session changes. If predictions fail, revisit the model and sampling; fitting known samples alone is not validation.

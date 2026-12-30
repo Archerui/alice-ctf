@@ -1,0 +1,47 @@
+id: "custom-sbox-aes-collapse"
+title: "Method Example: Resampled Custom-S-box AES via MT19937 Seed Synthesis and Constant-S-box Collapse"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Break AES oracles that allow resampling a secret S-box via Random(seed).choices() by inverting Python's MT19937 init_by_array to synthesize arbitrary S-box index maps, collapsing the S-box to a constant to extract the final round key, and peeling unknown S-box entries from high to low index."
+keywords:
+  - "AES"
+  - "custom S-box"
+  - "random S-box"
+  - "Random.choices"
+  - "MT19937"
+  - "init_by_array"
+  - "seed inversion"
+  - "S-box collapse"
+  - "round key"
+  - "key schedule"
+observed_features:
+  - "Applicable pattern: an AES oracle uses a secret shuffled S-box S0 and secret master key, prints an encrypted flag, and lets the user call change(seed, key) where Sbox = Random(seed).choices(Sbox, k=256) and/or reset back to the secret state."
+  - "Applicable pattern: calling change(seed, key=None) modifies Sbox without recomputing the round keys, leaving the secret key schedule intact."
+  - "Applicable pattern: key parsing ignores 0 (e.g. `int(x or 0, 16) or None`), while bit extraction only reads the low 128 bits so `1 << 128` acts as a truthy equivalent-zero key."
+prerequisites:
+  - "Exact AES key schedule, text2matrix bit layout, and Random(seed).choices implementation are confirmed from source."
+  - "Interaction query budget (e.g. ~300 menu calls) and alarm timeout (e.g. 30s) are measured before designing the query schedule."
+key_insight: "Random(seed).choices(S0, k=256) only consumes 256 calls to random() = 512 MT19937 32-bit outputs (< 624 words), and each index idx[i] depends only on the top 8 bits of output word 2*i. Because Python's MT19937 init_by_array is invertible, you can synthesize an exact integer seed for ANY desired index map idx[0..255] in milliseconds. Setting idx = [c]*256 collapses Sbox to a constant S0[c] so SubBytes/ShiftRows/MixColumns become trivial and CT = K10 XOR [S0[c]]*16 immediately leaks K10 up to one byte; peeling S0 from top to bottom with collapsed-prefix templates single(t) = [t]*(t+1)+[t+1..255] and pair(t) = [t]*(t+1)+[t+1]+[t+2..255] under known zero-equivalent key 1<<128 recovers S0[2..255], after which inverting the key schedule and trying the remaining 2! assignments for S0[0..1] decrypts the flag."
+solution_steps:
+  - "Implement and locally self-test a Python MT19937 seed synthesizer `seed_for_choices(idx)` that sets a 624-word post-twist state so tempered even words out[2*i] have top byte idx[i], untwists once to pre-twist state mt[0..623], and inverts CPython's init_by_array loops (using modular inverse of 1664525 and 1566083941 mod 2^32) to output a big integer seed such that Random(seed).choices(range(256), k=256) == idx."
+  - "Verify locally whether `key = 1 << 128` passes truthy `if k:` while truncating to all-zero 128-bit key in `text2matrix`."
+  - "Design a query plan within the menu budget: collect ciphertexts under known key `1 << 128` for collapsed-prefix templates single(t) (from t=255 downward, where only one new unknown S0[t] enters each step) and pair(t) (stepping by 2 below a switch point so 2 unknowns enter per query, plus 2-3 extra ciphertexts for disambiguation), then call `reset`, apply `change(seed_for_choices([2]*256), key=None)`, and encrypt one block to obtain `ct_k10 = K10_secret XOR [S0[2]]*16`."
+  - "Collect all oracle ciphertexts in a single fast pipelined connection (well under the 30s alarm), then close the connection and run offline recovery."
+  - "Offline recovery (compile a small C/C++ helper with `g++ -O3` for speed if needed): recover S0[255] down to S0[switch] one byte at a time (testing at most 256 remaining unused S-box byte values per step against the single(t) ciphertext), then recover pairs (S0[t], S0[t+1]) downward via fast DFS/pruning against the pair(t) ciphertexts."
+  - "Compute K10_secret = ct_k10 XOR [S0[2]]*16, try both 2! assignments of the two remaining unused bytes to (S0[0], S0[1]), invert the AES-128 key schedule using S0, decrypt the initial flag ciphertext, and verify valid PKCS#7 padding and flag format."
+failed_attempts:
+  - "Randomly searching seeds to collapse the S-box cannot hit structured index maps; invert MT19937 init_by_array directly instead."
+  - "Encoding 10-round AES with unknown S-box into Z3 stalls; use deterministic single/pair support peeling in compiled C/C++ or fast Python."
+verification:
+  status: "unverified"
+  method: "Locally self-test `seed_for_choices` against Python's `Random(seed).choices(range(256), k=256)` first, verify recovered S0 and master key reproduce the initial flag ciphertext and all collected oracle ciphertexts, and check decrypted flag padding."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "prng-analysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "Custom S-box AES collapse & MT19937 init_by_array seed synthesis (SUCTF 2026 SU_AES method)"

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import logging
+import os
+import re
 import shutil
 import subprocess
 import time
-import os
-import hashlib
-import logging
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -20,6 +21,18 @@ SANDBOX_HASH_LABEL = "alice.sandbox_hash"
 MANAGED_CONTAINER_LABEL = "alice.managed=true"
 BUILD_CACHE_PRUNE_UNTIL = "24h"
 LOGGER = logging.getLogger(__name__)
+_CUSTOM_NETWORK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+
+
+def validate_network_mode(network_mode: str) -> str:
+    value = network_mode.strip()
+    if value in {"bridge", "none"}:
+        return value
+    if value.lower() == "host" or value.lower().startswith("container:") or not _CUSTOM_NETWORK_RE.fullmatch(value):
+        raise ValueError(
+            "network_mode must be 'bridge', 'none', or a safe custom Docker network name (not 'host' or 'container:...')"
+        )
+    return value
 
 
 def docker_network_mode(_remote: Remote) -> str:
@@ -67,10 +80,8 @@ def truncate_text(text: str | bytes | None, max_chars: int) -> tuple[str, bool]:
 
 class DockerExecutor:
     def __init__(self, image_name: str = DEFAULT_IMAGE_NAME, *, network_mode: str = "bridge") -> None:
-        if network_mode not in {"bridge", "none"}:
-            raise ValueError("network_mode must be bridge or none")
         self.image_name = image_name
-        self.network_mode = network_mode
+        self.network_mode = validate_network_mode(network_mode)
         self._image_ready = False
 
     def persistence_identity(self) -> dict[str, object]:

@@ -12,7 +12,6 @@ EXCLUDED_NAMES = {
     ".mypy_cache",
     ".ruff_cache",
     "node_modules",
-    "dist",
     "build",
     "target",
     "alice-notes.md",

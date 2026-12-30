@@ -1,0 +1,46 @@
+id: "self-xor-rotated-lcg-lifting"
+title: "Method Example: Self-XOR and Bit-Rotated Power-of-2 LCG via 2-adic LLL Lifting"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Recover seed and secret increment of a power-of-2 LCG outputting bit-rotated self-XOR halves by first recovering state-dependent rotations modulo 2^k, then lifting (lo(s_1), b_low) in 4-bit/8-bit layers using short annihilating weight vectors from fpylll."
+keywords:
+  - "LCG"
+  - "power-of-2 LCG"
+  - "self-XOR"
+  - "rotated LCG"
+  - "bit rotation"
+  - "2-adic lifting"
+  - "annihilating vector"
+  - "fpylll"
+  - "PRNG"
+observed_features:
+  - "Applicable pattern: state updates as s_{i+1} = (a * s_i + b) mod 2^W with known multiplier a and unknown increment b and seed."
+  - "Applicable pattern: each output computes z_i = (s_i >> (W/2)) XOR (s_i mod 2^(W/2)), optionally rotated by r_i derived from a low bit-slice of s_i."
+  - "Applicable pattern: roughly 40 to 100 consecutive outputs are provided, often under a tight interactive alarm timeout."
+prerequisites:
+  - "The exact bit-width W, shift/rotation formula, and output order (update-then-output vs output-then-update) are verified from source."
+  - "fpylll is available for precomputing short annihilating vectors."
+key_insight: "Direct SAT/SMT (Z3/Boolector) stalls on 256-bit modular multiplications. Instead, decouple the rotation using the tiny low-bit LCG mod 2^k, then lift (lo(s_1), b mod 2^(W/2)) bottom-up in 4-bit chunks: short vectors w satisfying sum(w_j * a^j) == 0 (mod 2^(W/2 + t)) make the linear combination of inferred upper-half differences tiny (<= ||w||_1) only for the true low bits."
+solution_steps:
+  - "Parse a, outputs y_1..y_N, and verification hash/ciphertext; note that for tight interactive timeouts, test locally first and keep the final attack fast (~5-10s)."
+  - "If outputs are bit-rotated, compute candidate rotations R_i = {r in [0, W) : (rol(y_i, r, W) >> (W/2)) == 0}, pick the tightest adjacent pair, enumerate the low bits below the rotation slice to fix b mod 2^k, and propagate across all N outputs to recover exact r_i and unrotated z_i."
+  - "For each lifting layer t (e.g., starting at t=16, stepping by 4 bits for N <= 64 or 8 bits for larger N up to W/2), use fpylll MPFR LLL to find 3-6 short vectors w with sum(w_j * a^j) == 0 (mod 2^(W/2 + t))."
+  - "Expand surviving (x_1, b_low) candidates by 2^step x 2^step bits per layer, compute x_i mod 2^t and u_i = (z_i XOR x_i) mod 2^t, and retain only candidates whose signed mod-2^t inner product with every w has absolute value <= sum(|w_j|)."
+  - "At t = W/2, reconstruct full s_1, s_2, and b = (s_2 - a*s_1) mod 2^W, replay all N outputs to verify exact equality, invert s_1 = a*seed + b (mod 2^W) (checking all preimages if a is even), and verify against the challenge hash or oracle."
+failed_attempts:
+  - "Modeling 50+ rounds of 256-bit modular LCG multiplication directly in Z3 or Boolector times out."
+  - "Using only a single annihilating vector per layer leaves too many false positives when N is small (e.g., N=56); use a pack of 3-6 short vectors and 4-bit lifting steps."
+verification:
+  status: "unverified"
+  method: "Replay the recovered (seed, a, b) through the exact LCG and rotation function to confirm 100% match on all N outputs and the verification hash/decrypt."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+  - "prng-analysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "ToSC 2020 / self-XOR LCG 2-adic lattice lifting (SUCTF 2026 SU_Prng method)"
