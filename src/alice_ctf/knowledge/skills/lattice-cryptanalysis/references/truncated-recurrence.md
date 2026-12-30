@@ -140,3 +140,29 @@ Use a centered Kannan embedding lattice (shifting $u_k = l_k - 2^{\beta-1} \in [
 3. If the challenge asks for the initial state before the first output (e.g. `s_{-n}, ..., s_{-1}`), rewind backward step-by-step using `c_0^{-1} mod m`:
    `prev = ((state[-1] - sum(C[j+1] * state[j] for j in range(n - 1))) * pow(C[0], -1, m)) % m`
    `state = [prev] + state[:-1]`.
+
+
+---
+
+## Nested / Cascaded LCGs with Distinct Unknown Prime Moduli ($P$ outer, $p$ inner)
+
+### Problem Pattern
+An outer LCG $x_{i+1} = (A x_i + m_{i+1}) \bmod P$ uses the outputs of an inner LCG $m_{i+1} = (a m_i + b) \bmod p$ as its increment at every step, with both prime moduli $P, p$ (typically $p > P$), multipliers $A, a$, increment $b$, and seeds all secret. Given $N \approx 14$ consecutive outer outputs $x_0, \dots, x_{N-1}$:
+
+1. **First differences**: $G_i = x_{i+1} - x_i$ satisfies $G_{i+1} - A G_i = \delta_{i+1} - K_{i+1} P$, where $\delta_{i+1} = m_{i+2} - m_{i+1} \equiv D \cdot a^i \pmod{p}$ is a geometric progression modulo $p$.
+2. **Stage 1 — Multi-window LLL + Resultant GCD for inner prime $p$ and multiplier $a$**:
+   - Choose window count $w$ (typically $w = 3$) and length $L = \text{len}(G) - w + 1$.
+   - The full kernel $\Lambda = \{c \in \mathbb{Z}^L : \sum c_j G_{j+r} = 0 \text{ for } r=0 \dots w-1\}$ has dimension $L - w$ and covolume $\approx P^w$.
+   - Inside $\Lambda$, the hidden inner-annihilating sublattice $\Lambda_0$ (where all $w-1$ shifted carries vanish over $\mathbb{Z}$ and $C_c(a) = \sum c_j a^j \equiv 0 \pmod{p}$) has dimension $L - (2w - 1)$ and covolume $\approx P \cdot p$.
+   - Whenever $(P \cdot p)^{1/(L - 2w + 1)} < P^{w/(L - w)}$ (for example, 256-bit $P$, 311-bit $p$, $w=3, L=11$: $2^{94.5} < 2^{96.0}$), `flint.fmpz_mat.lll()` puts the $k = L - 2w + 1$ basis vectors of $\Lambda_0$ first!
+   - Take pairwise `flint.fmpz_poly.resultant()` of those shortest $k$ polynomials and compute their GCD (stripping tiny factors) to recover $p$; then take their cumulative `flint.fmpz_mod_poly.gcd()` over $\mathbb{F}_p[x]$ to read off the linear factor $(x - a)$ and recover $a$.
+3. **Stage 2 — 1-Window Annihilating Lattice + Rational Reconstruction for outer prime $P$**:
+   - Build a lattice imposing $\sum_{j=0}^{L'-1} c_j G_j = 0$ and $\sum_{j=0}^{L'-1} c_j a^j \equiv 0 \pmod{p}$ ($L' = \text{len}(G) - 1$, plus a row $[0,\dots,0, p W]$).
+   - For any two reduced vectors $c, c'$, define $z_c = \sum c_j G_{j+1}$. Since $\sum c_j \delta_{j+1} \equiv D \cdot C_c(a) \equiv 0 \pmod{p}$, we have $z_c + n_c P \equiv 0 \pmod{p}$ with tiny carries $|n_c| \approx |c|_1 (p/P) \ll \sqrt{p}$.
+   - Apply extended-Euclidean rational reconstruction to $(z_c \cdot z_{c'}^{-1}) \bmod p$ to recover $n_c / n_{c'}$ (checking small scalar multiples if $\gcd(n_c, n_{c'}) > 1$) and immediately obtain $P = (-z_c \cdot n_c^{-1}) \bmod p$.
+4. **Stage 3 — Scaled Kannan HNP Embedding for inner offset $D$, outer multiplier $A$, and seed $X$**:
+   - Build a 1-window short-relation lattice imposing only $\sum c_j G_j = 0$ (gives very short $c$, e.g. $|c| \sim 2^{23}$).
+   - Each short row gives a standard HNP relation $D \cdot (C_c(a) P^{-1} \bmod p) - (z_c P^{-1} \bmod p) \equiv n_c \pmod{p}$ with $|n_c| < B \approx |c| \cdot (p/P) \ll p$.
+   - Solve with a **balanced** Kannan lattice (scale the $k$ sample columns by $S = \lfloor p / B \rfloor$, put `1` in the secret $D$ column, and `p` in the embedding constant column) via `flint.fmpz_mat.lll()`.
+   - Test both lifts $d_1 \in \{D, D - p\}$ to recover $A = (G_1 - d_1) G_0^{-1} \bmod P$ and verify $(G_{j+1} - A G_j) \bmod P \in \{D a^j \bmod p,\; (D a^j \bmod p) - p\} \bmod P$ for all $j$.
+   - Rewind $\delta_0 = D a^{-1} \bmod p$ (test both lifts $\{d_0, d_0 - p\}$), $m_0 \equiv (x_1 - A x_0) - \delta_0 \pmod{P}$, and $X = (x_0 - m_0) A^{-1} \bmod P$.

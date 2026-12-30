@@ -1,0 +1,52 @@
+id: "nested-lcg-unknown-moduli"
+title: "Method Example: Breaking Nested / Cascaded LCGs with Two Unknown Prime Moduli"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Recover both secret prime moduli (inner p > outer P), both multipliers, and the outer seed X from consecutive outputs of a nested LCG x_{i+1} = (A*x_i + m_{i+1}) mod P, m_{i+1} = (a*m_i + b) mod p using multi-window LLL short relations, polynomial resultant GCD, rational reconstruction, and Kannan HNP."
+keywords:
+  - "nested LCG"
+  - "cascaded LCG"
+  - "double LCG"
+  - "two unknown moduli"
+  - "unknown prime modulus"
+  - "resultant"
+  - "rational reconstruction"
+  - "HNP"
+  - "Kannan embedding"
+  - "python-flint"
+  - "PRNG"
+observed_features:
+  - "Applicable pattern: outer LCG x_{i+1} = (A*x_i + m_{i+1}) mod P uses outputs m_i of an inner LCG m_{i+1} = (a*m_i + b) mod p as its per-step increment."
+  - "Applicable pattern: both prime moduli P and p (often with p > P), multipliers A and a, increments, and seeds are all unknown."
+  - "Applicable pattern: naive outer-difference determinant GCDs yield 1 because the hidden inner increment destroys exact congruences mod P."
+prerequisites:
+  - "At least ~12–16 consecutive outer outputs x_i are given so w >= 3 shifted difference windows can be formed."
+  - "python-flint (or fpylll) is available in the sandbox."
+key_insight: "For first differences G_i = x_{i+1} - x_i, the kernel of w shifted windows (sum c_j G_{j+r} = 0 for r=0..w-1) contains an inner-annihilating sublattice of vectors c where the outer carries vanish over Z and C_c(a) ≡ 0 (mod p). When (P*p)^(1/(L-2w+1)) < P^(w/(L-w)), LLL puts these sublattice vectors first; pairwise resultant GCD recovers p, modular GCD recovers a, 1-window annihilating relations + rational reconstruction mod p recover P, and a scaled Kannan HNP lattice recovers the inner offset D and outer (A, X)."
+solution_steps:
+  - "Read references/truncated-recurrence.md (Nested / Cascaded LCG section) and compute first differences G_i = x_{i+1} - x_i."
+  - "Choose window count w (typically w=3 on L = len(G) - w + 1 variables) satisfying (P*p)^(1/(L-2w+1)) < P^(w/(L-w)). Build the (L x (L+w)) LLL lattice imposing sum c_j G_{j+r} = 0 for r = 0..w-1 with weight W >> P."
+  - "Reduce with flint.fmpz_mat.lll(). Take the shortest k = L - 2w + 1 rows (identifiable by noticeably smaller bit-length than the remaining w-1 rows), form flint.fmpz_poly C_r(x) = sum c_{r,j} x^j, and take the GCD of all pairwise resultants to recover the inner prime p (strip tiny spurious factors)."
+  - "Take the cumulative flint.fmpz_mod_poly GCD of those same polynomials over F_p[x] to get the linear factor (x - a) and read off the inner multiplier a."
+  - "Build the 1-window annihilating lattice imposing sum c_j G_j = 0 and sum c_j a^j ≡ 0 (mod p) (with row p in the mod-p column). For two reduced vectors c, c', compute z_c = sum c_j G_{j+1}; since z_c + n_c*P ≡ 0 (mod p) with small carries |n_c| << sqrt(p), apply extended-Euclidean rational reconstruction to (z_c / z_{c'}) mod p to recover n_c and P = (-z_c * inv(n_c, p)) mod p."
+  - "Build the 1-window short-relation lattice imposing only sum c_j G_j = 0. Each short row gives a standard HNP sample D*(C_c(a)*P^{-1} mod p) - (z_c*P^{-1} mod p) ≡ n_c (mod p) with tiny |n_c| << p. Solve for D = delta_1 mod p via a properly scaled Kannan embedding (scale sample columns by S = p // B, secret column by 1, embedding constant by p)."
+  - "Test the 2 sign lifts d_1 in {D, D - p} to compute A = (G_1 - d_1)*G_0^{-1} mod P and verify (G_{j+1} - A*G_j) mod P matches {D*a^j mod p, (D*a^j mod p) - p} mod P across all j."
+  - "Compute delta_0 = D*a^{-1} mod p (test both lifts {d_0, d_0 - p}), recover m_0 ≡ (x_1 - A*x_0) - delta_0 (mod P), and rewind X = (x_0 - m_0)*A^{-1} mod P; decrypt/verify."
+failed_attempts:
+  - "Searching directly for multiples of the outer prime P via determinants of G_i fails whenever p > P because single-term carries are ~2^55..2^256."
+  - "Using only w=2 shifted windows fails when (P*p)^(1/(L-3)) > P^(2/(L-2)); always verify the covolume inequality and use w=3."
+  - "Leaving the Kannan HNP secret column unscaled relative to the residual bound B causes LLL to ignore the target vector; balance columns by S = p // B."
+verification:
+  status: "unverified"
+  method: "Verify both recovered primes p and P are prime with expected bit lengths, check every G_{j+1} - A*G_j mod P matches the inner delta progression, and verify decrypted flag/PKCS#7 padding."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+  - "prng-analysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "Multi-window short-relation resultant + rational reconstruction + HNP attack on nested LCGs (SekaiCTF 2026 orbital-strike method)"

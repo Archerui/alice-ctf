@@ -3,16 +3,16 @@ name: lattice-cryptanalysis
 description: "General lattice-reduction workflows for CTF cryptography using fpylll and sympy (no SageMath): HNP/Kannan embedding, simultaneous Diophantine approximation (BKZ), orthogonal lattices, and univariate Coppersmith."
 metadata:
   category: "crypto"
-  keywords: "[\"lattice\", \"LLL\", \"BKZ\", \"fpylll\", \"HNP\", \"Hidden Number Problem\", \"Kannan embedding\", \"biased nonce\", \"truncated LCG\", \"truncated LFSR\", \"linear recurrence\", \"unknown modulus\", \"resultant\", \"self-XOR LCG\", \"rotated LCG\", \"2-adic lifting\", \"simultaneous Diophantine approximation\", \"orthogonal lattice\", \"Coppersmith\", \"Howgrave-Graham\", \"small roots\", \"implicit factorization\", \"perturbed semiprime\", \"quadratic form\", \"lattice cryptanalysis\", \"lattice reduction\", \"simultaneous approximation\", \"biased random numbers\"]"
-  source: "{\"type\":\"curated_writeup\",\"reference\":\"General CTF lattice-cryptanalysis patterns (fpylll + sympy + python-flint)\"}"
-  resources: "[\"references/fpylll-patterns.md\", \"references/truncated-recurrence.md\", \"references/lcg-2adic-lattice.md\"]"
+  keywords: "[\"lattice\", \"LLL\", \"BKZ\", \"fpylll\", \"flatter\", \"HNP\", \"Hidden Number Problem\", \"Kannan embedding\", \"biased nonce\", \"truncated LCG\", \"nested LCG\", \"cascaded LCG\", \"truncated LFSR\", \"linear recurrence\", \"unknown modulus\", \"resultant\", \"self-XOR LCG\", \"rotated LCG\", \"2-adic lifting\", \"simultaneous Diophantine approximation\", \"orthogonal lattice\", \"Coppersmith\", \"conjugate Coppersmith\", \"ap+bq\", \"Howgrave-Graham\", \"small roots\", \"implicit factorization\", \"perturbed semiprime\", \"quadratic form\", \"lattice cryptanalysis\", \"lattice reduction\", \"simultaneous approximation\", \"biased random numbers\"]"
+  source: "{\"type\":\"curated_writeup\",\"reference\":\"General CTF lattice-cryptanalysis patterns (fpylll + flatter + sympy + python-flint)\"}"
+  resources: "[\"references/fpylll-patterns.md\", \"references/truncated-recurrence.md\", \"references/lcg-2adic-lattice.md\", \"references/multivariate-coppersmith-flatter.md\"]"
 ---
 
-# Lattice Cryptanalysis (fpylll + SymPy)
+# Lattice Cryptanalysis (fpylll + flatter + python-flint)
 
 ## Prerequisites
 
-- Sandbox pre-installs Python 3 with `fpylll`, `cysignals`, `sympy`, `numpy`, `python-flint`, `gmpy2`, and `pycryptodome` (**no SageMath**).
+- Sandbox pre-installs Python 3 with `fpylll`, `cysignals`, `sympy`, `numpy`, `python-flint`, `gmpy2`, `pycryptodome`, and the **`flatter`** CLI (`/usr/local/bin/flatter`) for fast large-dimension lattice reduction (**no SageMath**).
 - Always model the exact algebraic relation first and verify bit-length margins (Gaussian heuristic vs target vector norm) before running large reductions.
 - Keep all post-reduction algebra (rounding, linear solving, gcd, polynomial factoring) in exact integer or rational arithmetic (`int`, `Fraction`, `sympy.QQ`/`ZZ`).
 
@@ -26,7 +26,8 @@ metadata:
 | Many public numbers $T_i$ that are noisy low-rank linear combinations of hidden small integers (e.g. $N_i=(p+r_i)(q+s_i)$ with both $p,q$ perturbed, or Approximate GCD) | **Simultaneous Diophantine Approximation (SDA + `BKZ`)** | Prefer SDA + `BKZ` over high-dimensional orthogonal-lattice nullspaces in pure Python: directly extracts independent integer coordinates $(Z_i, W_i)$ without slow 100×100 rational kernels or Coppersmith. |
 | Small-to-moderate dimension ($m \le 40$) linear subspace hidden inside noisy vectors | **Orthogonal Lattice** (`LLL`) | Add a heavily weighted $\sum u_i = 0$ column when offsets are non-negative (implicit de-meaning). For $m \gtrsim 60$, **never** call dense `sympy.Matrix.nullspace()` (times out); prefer SDA/BKZ or modular/DomainMatrix elimination. |
 | Univariate polynomial $f(x) \equiv 0 \pmod{p}$ with unknown divisor $p \mid n$ ($p \ge n^\beta$) and small root $|x_0| < X < n^{\beta^2}$ | **Univariate Coppersmith / Howgrave-Graham** (`LLL`) | For balanced primes where the smaller prime can dip slightly below $n^{0.5}$, use $\beta \approx 0.45$ instead of $0.5$. |
-| Truncated linear recurrence / Fibonacci LFSR over $\mathbb{Z}/m\mathbb{Z}$ with unknown modulus $m$ and/or unknown coefficients $c_j$ | **Hankel Block Lattices + Resultant/Modular GCD + Linear Kannan CVP** (`fpylll` + `python-flint`) | Load `references/truncated-recurrence.md`. Avoid `cuso`/SageMath: Stage 1 recovers $m$, Stage 2 recovers $f(x) \bmod m$, Stage 3 solves linear low-bit errors directly with Kannan embedding. |
+| RSA modulus $n=pq$ with $k \ge 3$ linear hints $h_i = a_i p + b_i q$ ($0 \le a_i, b_i < B$, up to $B \lesssim n^{0.305}$) | **Conjugate Parity-Symmetric Coppersmith + `flatter` + FLINT 1D Nullspace** | Load `references/multivariate-coppersmith-flatter.md`. Introduce conjugates $u_i = a_i p - b_i q$, drop the constant term to avoid Gröbner bases, reduce with `flatter`, and extract $(u_2/h_2)^2$ from `flint.fmpz_mat.nullspace()`. |
+| Truncated linear recurrence / Fibonacci LFSR over $\mathbb{Z}/m\mathbb{Z}$ with unknown modulus $m$, OR nested/cascaded LCGs with two unknown prime moduli ($P$ outer, $p$ inner) | **Multi-Window / Hankel Block Lattices + Resultant/Modular GCD + Rational Recon + Kannan HNP** (`flint` + `fpylll`) | Load `references/truncated-recurrence.md`. Avoid `cuso`/SageMath: short-relation resultant GCD recovers the hidden prime modulus in milliseconds, followed by modular poly GCD and balanced Kannan HNP. |
 | Power-of-2 LCG with self-XOR halves or state-dependent bit-rotated outputs (`s_{i+1} = a s_i + b mod 2^W`) | **2-adic LLL Annihilating-Vector Lifting** (`fpylll`) | Load `references/lcg-2adic-lattice.md`. Never throw 256-bit modular LCGs into Z3/Boolector; peel rotations mod $2^k$, then lift 4-bit/8-bit layers using short vectors $\sum w_j a^j \equiv 0 \pmod{2^{W/2+t}}$. |
 
 ### 2. Boost signal-to-noise before reducing

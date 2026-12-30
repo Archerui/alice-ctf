@@ -10,6 +10,7 @@ RUN apt-get update \
         build-essential \
         bzip2 \
         ca-certificates \
+        cmake \
         curl \
         file \
         flintqs \
@@ -18,7 +19,12 @@ RUN apt-get update \
         gmp-ecm \
         gzip \
         jq \
+        libeigen3-dev \
+        libfplll-dev \
+        libgmp-dev \
         libimage-exiftool-perl \
+        libmpfr-dev \
+        libopenblas-dev \
         ltrace \
         make \
         nano \
@@ -51,6 +57,15 @@ RUN python3 -m pip install --break-system-packages --no-cache-dir \
         z3-solver \
     && printf '#!/usr/bin/env bash\npython3 -m pwnlib.commandline.checksec "$@"\n' > /usr/local/bin/checksec \
     && chmod +x /usr/local/bin/checksec
+
+RUN git clone --depth 1 https://github.com/keeganryan/flatter.git /tmp/flatter \
+    && mkdir -p /tmp/flatter/build \
+    && cd /tmp/flatter/build \
+    && cmake .. \
+    && make -j"$(nproc)" \
+    && make install \
+    && ldconfig \
+    && rm -rf /tmp/flatter
 
 COPY rsa_factordb.py /usr/local/bin/rsa_factordb
 RUN chmod +x /usr/local/bin/rsa_factordb

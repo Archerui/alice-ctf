@@ -13,6 +13,25 @@ NC_RE = re.compile(r"\bnc\s+([A-Za-z0-9_.-]+)\s+(\d{1,5})\b")
 HOST_PORT_RE = re.compile(r"\b([A-Za-z0-9_.-]+\.[A-Za-z]{2,63}):(\d{1,5})\b")
 DOMAIN_RE = re.compile(r"\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}\b")
 
+# Common file extensions that look like ccTLDs (e.g. .py = Paraguay, .md = Moldova,
+# .sh = Saint Helena, .so = Somalia, .rs = Serbia, .pl = Poland, .cc = Cocos Islands)
+# and must not be mistaken for remote hostnames in challenge descriptions.
+NON_DOMAIN_EXTENSIONS = frozenset(
+    {
+        "py", "pyc", "pyo", "txt", "md", "rst", "c", "h", "cc", "cpp", "cxx", "hpp",
+        "go", "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "yml", "yaml",
+        "toml", "ini", "cfg", "conf", "xml", "html", "htm", "css", "scss", "sh",
+        "bash", "zsh", "fish", "rb", "pl", "pm", "php", "java", "class", "jar",
+        "kt", "swift", "lua", "bin", "elf", "exe", "dll", "so", "dylib", "o", "a",
+        "s", "asm", "gz", "tgz", "bz2", "xz", "zip", "tar", "rar", "7z", "enc",
+        "dec", "pub", "pem", "key", "crt", "cer", "der", "sig", "log", "out", "err",
+        "dat", "raw", "hex", "bak", "tmp", "db", "sqlite", "sqlite3", "sql", "csv",
+        "tsv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico",
+        "wav", "mp3", "mp4", "avi", "mkv", "pcap", "pcapng", "sage", "sobj",
+        "ipynb", "apk", "ipa", "wasm", "whl", "lock", "dist", "trace",
+    }
+)
+
 
 @dataclass(frozen=True)
 class EnvironmentIssue:
@@ -49,7 +68,11 @@ def extract_targets(text: str) -> list[str]:
         targets.append(f"{host}:{port}")
         targets.append(host)
     for match in DOMAIN_RE.finditer(text):
-        targets.append(match.group(0))
+        candidate = match.group(0)
+        ext = candidate.rsplit(".", 1)[-1].lower()
+        if ext in NON_DOMAIN_EXTENSIONS:
+            continue
+        targets.append(candidate)
     return unique_targets(targets)
 
 
