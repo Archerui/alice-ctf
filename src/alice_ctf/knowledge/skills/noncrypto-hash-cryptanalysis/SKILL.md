@@ -39,3 +39,4 @@ metadata:
 
 ## On-Demand Reference
 Load `references/xxh3-128-internals-and-attack.md` for the complete public XXH3-128 specification (`SECRET_DEFAULT`, primes, long-mode equations) and exact pure-Python implementations of saturated LLL right-kernel, 2D Gauss/Babai folded-product solver, and 2-stripe synthesis.
+- If the challenge pairs a custom XXH3 **equality-only oracle** with a **SHA-256 source-fault oracle** (e.g. `r24` + `thr35`), also read case `sha256-fault-8round-bridge-and-xxh3-carry-automaton` for the exact 8-round SHA-256 bridge + carry-automaton seed recovery (and reuse the 2-second 2D Gauss/Babai 3-term `fold64` solver for preimage synthesis!).

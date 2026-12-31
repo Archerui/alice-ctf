@@ -60,7 +60,7 @@ SANDBOX_PROFILES: dict[str, SandboxProfile] = {
         memory="2g",
         context_files=("rsa_factordb.py",),
         tools_summary=(
-            "Python 3, `sage` (SageMath 10.x with `pwntools`, `pycryptodome`, "
+            "Python 3, `sage` (SageMath 10.x with `cuso`, `pwntools`, `pycryptodome`, "
             "`z3`, `python-flint`, `ecdsa`, `xxhash`), `fpylll`, `flatter`, "
             "`msolve`, `python-flint`, `gmpy2`, `sympy`, `numpy`, `z3-solver`, "
             "`argon2-cffi`, `flintqs`, `gmp-ecm`, `gcc`/`g++`, `pwntools`, "

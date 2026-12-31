@@ -52,6 +52,13 @@ RUN curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest \
     && micromamba clean --all --yes \
     && chmod -R a+rX /opt/sage
 
+# Install cuso (automated multivariate Coppersmith over Sage + flatter + msolve)
+# and patch Sage 10.10 MPolynomial.is_generator() -> is_gen() compatibility.
+RUN /opt/sage/envs/sage/bin/pip install --no-cache-dir \
+        git+https://github.com/keeganryan/cuso.git \
+    && sed -i 's/\.is_generator()/\.is_gen()/g' /opt/sage/envs/sage/lib/python3.12/site-packages/cuso/data/bounds/bound_set.py \
+    && chmod -R a+rX /opt/sage
+
 ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/sage/envs/sage/bin"
 
 COPY rsa_factordb.py /usr/local/bin/rsa_factordb
