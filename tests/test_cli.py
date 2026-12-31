@@ -128,7 +128,8 @@ def test_cli_clean_defaults_to_all_targets(tmp_path: Path, monkeypatch) -> None:
     assert not (tmp_path / "alice-notes.md").exists()
     assert (tmp_path / "writeup.md").exists()
     assert (tmp_path / "solve.py").exists()
-    assert ["docker", "rmi", "alice-sandbox:latest"] in docker_commands
+    for image in clean_module.ALL_SANDBOX_IMAGE_NAMES:
+        assert ["docker", "rmi", image] in docker_commands
     assert ["docker", "builder", "prune", "-f"] in docker_commands
 
 

@@ -1,0 +1,21 @@
+FROM alice-sandbox:base
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils \
+        binwalk \
+        foremost \
+        libimage-exiftool-perl \
+        steghide \
+        tshark \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
+        pillow \
+        scapy
+
+USER ctf
+WORKDIR /work

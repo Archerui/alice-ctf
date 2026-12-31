@@ -1,18 +1,19 @@
 ---
 name: lattice-cryptanalysis
-description: "General lattice-reduction workflows for CTF cryptography using fpylll and sympy (no SageMath): HNP/Kannan embedding, simultaneous Diophantine approximation (BKZ), orthogonal lattices, and univariate Coppersmith."
+description: "General lattice-reduction workflows for CTF cryptography using fpylll, flatter, python-flint, and SageMath: HNP/Kannan embedding, simultaneous Diophantine approximation (BKZ), orthogonal lattices, and univariate/multivariate Coppersmith."
 metadata:
   category: "crypto"
   keywords: "[\"lattice\", \"LLL\", \"BKZ\", \"fpylll\", \"flatter\", \"HNP\", \"Hidden Number Problem\", \"Kannan embedding\", \"biased nonce\", \"truncated LCG\", \"nested LCG\", \"cascaded LCG\", \"truncated LFSR\", \"linear recurrence\", \"unknown modulus\", \"resultant\", \"self-XOR LCG\", \"rotated LCG\", \"2-adic lifting\", \"simultaneous Diophantine approximation\", \"orthogonal lattice\", \"Coppersmith\", \"conjugate Coppersmith\", \"ap+bq\", \"Howgrave-Graham\", \"small roots\", \"implicit factorization\", \"perturbed semiprime\", \"quadratic form\", \"lattice cryptanalysis\", \"lattice reduction\", \"simultaneous approximation\", \"biased random numbers\"]"
-  source: "{\"type\":\"curated_writeup\",\"reference\":\"General CTF lattice-cryptanalysis patterns (fpylll + flatter + sympy + python-flint)\"}"
+  source: "{\"type\":\"curated_writeup\",\"reference\":\"General CTF lattice-cryptanalysis patterns (fpylll + flatter + python-flint + SageMath)\"}"
   resources: "[\"references/fpylll-patterns.md\", \"references/truncated-recurrence.md\", \"references/lcg-2adic-lattice.md\", \"references/multivariate-coppersmith-flatter.md\"]"
 ---
 
-# Lattice Cryptanalysis (fpylll + flatter + python-flint)
+# Lattice Cryptanalysis (`fpylll` + `flatter` + `python-flint` + `sage`)
 
 ## Prerequisites
 
-- Sandbox pre-installs Python 3 with `fpylll`, `cysignals`, `sympy`, `numpy`, `python-flint`, `gmpy2`, `pycryptodome`, and the **`flatter`** CLI (`/usr/local/bin/flatter`) for fast large-dimension lattice reduction (**no SageMath**).
+- The `crypto` sandbox pre-installs Python 3 with `fpylll`, `cysignals`, `sympy`, `numpy`, `python-flint`, `gmpy2`, `pycryptodome`, the **`flatter`** CLI (`/usr/local/bin/flatter`) for fast large-dimension lattice reduction, and **`sage`** (SageMath 10.x, with `pwntools`, `pycryptodome`, `z3`, `python-flint`).
+- Use `flatter` / `fpylll` / `python-flint` when pure speed and low startup overhead matter (e.g., high-dimensional LLL/BKZ or fast modular linear algebra), and use `sage` when Sage's built-in algebra (`small_roots`, `GF(p^k)`, elliptic curves, number fields, Gröbner bases) saves implementation time.
 - Always model the exact algebraic relation first and verify bit-length margins (Gaussian heuristic vs target vector norm) before running large reductions.
 - Keep all post-reduction algebra (rounding, linear solving, gcd, polynomial factoring) in exact integer or rational arithmetic (`int`, `Fraction`, `sympy.QQ`/`ZZ`).
 

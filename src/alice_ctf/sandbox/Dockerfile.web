@@ -1,0 +1,22 @@
+FROM alice-sandbox:base
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        nmap \
+        nodejs \
+        npm \
+        openssl \
+        sqlite3 \
+        sqlmap \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip install --break-system-packages --no-cache-dir \
+        beautifulsoup4 \
+        httpx \
+        pyjwt
+
+USER ctf
+WORKDIR /work

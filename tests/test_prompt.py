@@ -19,6 +19,44 @@ def test_prompt_skill_selection() -> None:
     assert skill_for_category(Category.UNKNOWN) == "unknown.md"
 
 
+def test_prompt_injects_category_specific_sandbox_tools() -> None:
+    builder = PromptBuilder()
+    crypto_system = builder.build_messages(
+        challenge=Challenge(name="u", category=Category.CRYPTO),
+        file_tree=".",
+        history=[],
+        last_observation="ok",
+        remaining_steps=1,
+    )[0]["content"]
+    pwn_system = builder.build_messages(
+        challenge=Challenge(name="u", category=Category.PWN),
+        file_tree=".",
+        history=[],
+        last_observation="ok",
+        remaining_steps=1,
+    )[0]["content"]
+    web_system = builder.build_messages(
+        challenge=Challenge(name="u", category=Category.WEB),
+        file_tree=".",
+        history=[],
+        last_observation="ok",
+        remaining_steps=1,
+    )[0]["content"]
+
+    assert "{{SANDBOX_TOOLS}}" not in crypto_system
+    assert "`sage`" in crypto_system
+    assert "`flatter`" in crypto_system
+    assert "`msolve`" in crypto_system
+    assert "`checksec`" not in crypto_system
+
+    assert "`gdb`" in pwn_system
+    assert "`checksec`" in pwn_system
+    assert "`sage`" not in pwn_system
+
+    assert "`sqlmap`" in web_system
+    assert "`sage`" not in web_system
+
+
 def test_crypto_skill_prefers_factordb_for_rsa() -> None:
     crypto_skill = Path("src/alice_ctf/prompts/skills/crypto.md").read_text()
 

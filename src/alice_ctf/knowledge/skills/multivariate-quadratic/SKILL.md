@@ -1,19 +1,19 @@
 ---
 name: multivariate-quadratic
-description: "General workflows for multivariate quadratic (MQ) cryptanalysis, UOV oil-subspace recovery, and fast extension-field GF(p^w) algebra in pure Python with python-flint (no SageMath)."
+description: "General workflows for multivariate quadratic (MQ) cryptanalysis, UOV oil-subspace recovery, and fast extension-field GF(p^w) algebra with python-flint, msolve, and SageMath."
 metadata:
   category: "crypto"
   keywords: "[\"multivariate quadratic\", \"UOV\", \"HFE\", \"HFERP\", \"oil and vinegar\", \"totally isotropic subspace\", \"isotropic subspace\", \"quadratic form\", \"symmetric matrix\", \"bilinear form\", \"Kipnis-Shamir\", \"pencil determinant\", \"singular locus\", \"Plucker\", \"GF(p^w)\", \"extension field\", \"python-flint\", \"fq_default_ctx\", \"MinRank\", \"Support-Minors\", \"msolve\", \"Groebner basis\"]"
-  source: "{\"type\":\"curated_writeup\",\"reference\":\"General UOV / HFERP / MinRank / GF(p^w) algebra patterns (python-flint + msolve)\"}"
+  source: "{\"type\":\"curated_writeup\",\"reference\":\"General UOV / HFERP / MinRank / GF(p^w) algebra patterns (python-flint + msolve + SageMath)\"}"
   resources: "[]"
 ---
 
-# Multivariate Quadratic, UOV & HFERP Cryptanalysis (`python-flint` + `msolve`, No SageMath)
+# Multivariate Quadratic, UOV & HFERP Cryptanalysis (`python-flint` + `msolve` + `sage`)
 
 ## Prerequisites
 
-- The sandbox does **not** have SageMath or Macaulay2, but pre-installs **`python-flint`** (fast C-level $\mathbb{F}_q$ matrix algebra `nmod_mat`, finite extension fields `fq_default_ctx`, polynomial GCD & roots) and **`msolve`** (`/usr/local/bin/msolve`, ultra-fast C Gröbner basis & rational parametrization solver over $\mathbb{F}_p$ and $\mathbb{Q}$).
-- Never waste turns probing for SageMath or implementing slow pure-Python Gröbner bases when `python-flint` + `msolve` handle $\mathbb{F}_q$ MinRank and extension-field systems natively in seconds.
+- The `crypto` sandbox pre-installs **`python-flint`** (fast C-level $\mathbb{F}_q$ matrix algebra `nmod_mat`, finite extension fields `fq_default_ctx`, polynomial GCD & roots), **`msolve`** (`/usr/local/bin/msolve`, ultra-fast C Gröbner basis & rational parametrization solver over $\mathbb{F}_p$ and $\mathbb{Q}$), and **`sage`** (SageMath 10.x, including Singular/M4RI for multivariate polynomial ideals and finite-field linear algebra).
+- Prefer `python-flint` + `msolve` for heavy MinRank / Support-Minors linear algebra and fast $\mathbb{F}_p$ Gröbner bases (orders of magnitude faster than naive pure-Python), and use `sage` when convenient for extension-field / polynomial-ring manipulation or verification.
 
 ## Fast $\mathbb{F}_{p^w}$ Setup in `python-flint`
 

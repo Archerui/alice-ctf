@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
-from .executor import DEFAULT_IMAGE_NAME
+from .executor import ALL_SANDBOX_IMAGE_NAMES, DEFAULT_IMAGE_NAME
 from .notebook import NOTEBOOK_FILENAME
 
 
@@ -159,7 +159,8 @@ def clean_alice(
             return result
 
     if image:
-        run_docker_cleanup(["docker", "rmi", DEFAULT_IMAGE_NAME], result)
+        for image_name in ALL_SANDBOX_IMAGE_NAMES:
+            run_docker_cleanup(["docker", "rmi", image_name], result)
 
     if docker_cache:
         run_docker_cleanup(["docker", "builder", "prune", "-f"], result)
@@ -181,5 +182,7 @@ def run_docker_cleanup(command: list[str], result: CleanResult) -> None:
     output = (completed.stdout or completed.stderr).strip()
     if completed.returncode == 0:
         result.messages.append(output or " ".join(command))
+    elif command[:2] == ["docker", "rmi"] and "no such image" in output.lower():
+        result.messages.append(f"not found: {command[-1]}")
     else:
         result.errors.append(output or f"{' '.join(command)} failed")

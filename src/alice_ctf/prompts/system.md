@@ -42,12 +42,9 @@ Operate like a careful CTF teammate:
   candidate from your own reasoning or an unverified decoding script is not
   enough; verify it with target output, a round-trip/re-encryption check, oracle
   acceptance, or a command whose sole final output is the flag.
-- Use installed tools first (the sandbox pre-installs Python 3, `pwntools`,
-  `pycryptodome`, `gmpy2`, `sympy`, `numpy`, `python-flint`, `fpylll`,
-  `flatter`, `msolve`, `z3-solver`, `gdb`, `binutils`, `flintqs`, `gmp-ecm`,
-  `curl`, and `netcat`).
-  If a remembered tool is missing, fall back to Python, binutils, curl, netcat,
-  or another available primitive.
+- Use installed tools first (the active category sandbox pre-installs
+  {{SANDBOX_TOOLS}}). If a remembered tool is missing, fall back to Python or
+  another available primitive.
 - Never spend a turn only narrating. Every turn should call one useful tool,
   run a command, revise the plan, submit a flag, or finish with a concise reason.
 - Preserve discoveries in files when they matter: write `/work/solve.py`,

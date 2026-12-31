@@ -268,8 +268,12 @@ def solve(
         )
         return
 
+    challenge = load_challenge(workdir, schema.resolve() if schema else None)
     try:
-        executor = DockerExecutor(network_mode=network) if network is not None else DockerExecutor()
+        executor = DockerExecutor.for_category(
+            challenge.category,
+            network_mode=network if network is not None else "bridge",
+        )
     except ValueError as exc:
         console.print(str(exc), style="red", markup=False, soft_wrap=True)
         raise typer.Exit(code=2) from None
@@ -288,7 +292,6 @@ def solve(
         if decision.notice:
             console.print(decision.notice, style="cyan", markup=False, soft_wrap=True)
 
-    challenge = load_challenge(workdir, schema.resolve() if schema else None)
     if model:
         challenge.model.name = model
     if max_steps is not None:
@@ -477,12 +480,20 @@ def _resume_saved_run(
                 loop_kwargs["llm_factory"] = lambda *_args, **_kwargs: StaticLLMClient(fake_llm_response)
         loop_class = _create_team_loop if team_config is not None else AgentLoop
         saved_network = "bridge"
+        saved_profile: str | None = None
         exec_id = getattr(manifest, "executor_identity", None)
         if isinstance(exec_id, dict):
             exec_cfg = exec_id.get("configuration")
-            if isinstance(exec_cfg, dict) and isinstance(exec_cfg.get("network"), str):
-                saved_network = exec_cfg["network"]
-        default_executor = DockerExecutor(network_mode=saved_network) if saved_network != "bridge" else DockerExecutor()
+            if isinstance(exec_cfg, dict):
+                if isinstance(exec_cfg.get("network"), str):
+                    saved_network = exec_cfg["network"]
+                if isinstance(exec_cfg.get("profile"), str):
+                    saved_profile = exec_cfg["profile"]
+        default_executor = (
+            DockerExecutor(profile=saved_profile, network_mode=saved_network)
+            if saved_profile is not None
+            else DockerExecutor.for_category(challenge.category, network_mode=saved_network)
+        )
         loop = loop_class(
             challenge=challenge,
             challenge_dir=challenge_dir,

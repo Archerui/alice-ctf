@@ -157,7 +157,7 @@ def test_image_only_cleanup_does_not_check_or_delete_run_files(saved_run, monkey
     result = clean_alice(workdir=saved_run.parents[2], image=True)
 
     assert result.ok
-    assert commands == [["docker", "rmi", clean_module.DEFAULT_IMAGE_NAME]]
+    assert commands == [["docker", "rmi", image] for image in clean_module.ALL_SANDBOX_IMAGE_NAMES]
     assert (saved_run / "state.json").exists()
 
 

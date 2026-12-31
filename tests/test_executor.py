@@ -9,11 +9,13 @@ from alice_ctf.executor import (
     DockerExecutor,
     MANAGED_CONTAINER_LABEL,
     SANDBOX_HASH_LABEL,
+    SANDBOX_PROFILE_LABEL,
     docker_network_mode,
     sandbox_context_hash,
+    sandbox_profile_for_category,
     truncate_text,
 )
-from alice_ctf.schema import Remote
+from alice_ctf.schema import Category, Remote
 
 
 def test_truncate_text_marks_long_output() -> None:
@@ -132,7 +134,7 @@ def test_ensure_image_reaps_stale_exited_managed_containers(monkeypatch) -> None
             # Return matching context hash so no rebuild is needed.
             from importlib import resources
             with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
-                return SimpleNamespace(returncode=0, stdout=sandbox_context_hash(sandbox_dir) + "\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout=sandbox_context_hash(sandbox_dir, profile="base") + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
@@ -319,3 +321,81 @@ def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_p
 def test_docker_executor_rejects_unsafe_network_modes(bad_network: str) -> None:
     with pytest.raises(ValueError, match="network_mode"):
         DockerExecutor(network_mode=bad_network)
+
+
+@pytest.mark.parametrize(
+    ("category", "expected_profile", "expected_image"),
+    [
+        (Category.CRYPTO, "crypto", "alice-sandbox:crypto"),
+        (Category.PWN, "pwn", "alice-sandbox:pwn"),
+        (Category.REV, "pwn", "alice-sandbox:pwn"),
+        (Category.WEB, "web", "alice-sandbox:web"),
+        (Category.FORENSICS, "forensics", "alice-sandbox:forensics"),
+        (Category.MISC, "base", "alice-sandbox:base"),
+        (Category.UNKNOWN, "base", "alice-sandbox:base"),
+        (None, "base", "alice-sandbox:base"),
+    ],
+)
+def test_sandbox_profile_for_category_mapping(category, expected_profile, expected_image) -> None:
+    profile = sandbox_profile_for_category(category)
+    assert profile.name == expected_profile
+    assert profile.image_name == expected_image
+
+
+def test_for_category_crypto_lazy_builds_base_then_crypto_and_sets_memory(monkeypatch, tmp_path: Path) -> None:
+    build_commands = []
+    create_commands = []
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[:3] == ["docker", "image", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        if command[:2] == ["docker", "build"]:
+            build_commands.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[:2] == ["docker", "create"]:
+            create_commands.append(command)
+            return SimpleNamespace(returncode=0, stdout="cid", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
+
+    executor = DockerExecutor.for_category(Category.CRYPTO)
+    assert executor.profile.name == "crypto"
+    assert executor.image_name == "alice-sandbox:crypto"
+    assert executor.profile.memory == "2g"
+    assert executor.persistence_identity()["profile"] == "crypto"
+
+    executor.run("sage --version", tmp_path, Remote(), 1, 1000)
+
+    assert len(build_commands) == 2
+    assert build_commands[0][build_commands[0].index("-t") + 1] == "alice-sandbox:base"
+    assert build_commands[0][build_commands[0].index("-f") + 1].endswith("Dockerfile.base")
+    assert f"{SANDBOX_PROFILE_LABEL}=base" in build_commands[0]
+    assert build_commands[1][build_commands[1].index("-t") + 1] == "alice-sandbox:crypto"
+    assert build_commands[1][build_commands[1].index("-f") + 1].endswith("Dockerfile.crypto")
+    assert f"{SANDBOX_PROFILE_LABEL}=crypto" in build_commands[1]
+    assert create_commands[0][create_commands[0].index("--memory") + 1] == "2g"
+    assert "alice-sandbox:crypto" in create_commands[0]
+
+
+def test_sandbox_context_hash_is_isolated_per_profile(tmp_path: Path) -> None:
+    (tmp_path / "Dockerfile.base").write_text("FROM ubuntu:24.04\n")
+    (tmp_path / "Dockerfile.crypto").write_text("FROM alice-sandbox:base\n")
+    (tmp_path / "Dockerfile.pwn").write_text("FROM alice-sandbox:base\n")
+    (tmp_path / "rsa_factordb.py").write_text("print('v1')\n")
+
+    crypto_hash_1 = sandbox_context_hash(tmp_path, profile="crypto")
+    pwn_hash_1 = sandbox_context_hash(tmp_path, profile="pwn")
+
+    # Editing Dockerfile.pwn must not invalidate crypto, and vice versa.
+    (tmp_path / "Dockerfile.pwn").write_text("FROM alice-sandbox:base\nRUN echo pwn\n")
+    assert sandbox_context_hash(tmp_path, profile="crypto") == crypto_hash_1
+    assert sandbox_context_hash(tmp_path, profile="pwn") != pwn_hash_1
+
+    # Editing shared Dockerfile.base must invalidate both derived profiles.
+    (tmp_path / "Dockerfile.base").write_text("FROM ubuntu:24.04\nRUN echo base\n")
+    assert sandbox_context_hash(tmp_path, profile="crypto") != crypto_hash_1
+    assert sandbox_context_hash(tmp_path, profile="pwn") != pwn_hash_1

@@ -7,6 +7,7 @@ from typing import Any
 
 from .actions import action_schema_hint, planning_action_schema_hint
 from .config import Language
+from .executor import sandbox_profile_for_category
 from .i18n import (
     adjudicator_instruction,
     adjudicator_system,
@@ -48,7 +49,7 @@ class PromptBuilder:
         structured = structured_context is not None or skill_catalog is not None
         system = "\n\n".join(
             [
-                read_prompt("system.md"),
+                render_system_prompt(challenge.category),
                 *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
                 language_instruction(language),
             ]
@@ -99,7 +100,7 @@ class PromptBuilder:
         structured = structured_context is not None or skill_catalog is not None
         system = "\n\n".join(
             [
-                read_prompt("system.md"),
+                render_system_prompt(challenge.category),
                 *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
                 language_instruction(language),
                 planning_mode_instruction(language),
@@ -514,6 +515,11 @@ def plan_execution_policy(language: Language) -> str:
 
 def read_prompt(name: str) -> str:
     return resources.files(PROMPT_PACKAGE).joinpath(name).read_text(encoding="utf-8")
+
+
+def render_system_prompt(category: Category | str | None = None) -> str:
+    profile = sandbox_profile_for_category(category)
+    return read_prompt("system.md").replace("{{SANDBOX_TOOLS}}", profile.tools_summary)
 
 
 def read_skill(name: str) -> str:
