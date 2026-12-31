@@ -1,0 +1,48 @@
+id: "quadratic-form-gram-lll-representation-forgery"
+title: "Method Example: Positive-Definite Integral Quadratic Form Representation Forgery via Gram LLL and Orthogonal Index-p Descent"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Forge an integer vector x satisfying x^T * Q * x = target for a high-dimensional obfuscated positive-definite integral quadratic form Q without recovering the secret trapdoor: reduce Q with Sage's built-in Q.LLL_gram(), peel mutually Q-orthogonal 1D/2D sublattices via right_kernel_LLL (using flatter), perform index-p binary quadratic form descent to build a tiny scaled diagonal subform p1*p2*diag(r, 1), and solve the target norm via congruence lifting + prime Cornacchia descent."
+keywords:
+  - "quadratic form"
+  - "Gram matrix"
+  - "LLL_gram"
+  - "signature forgery"
+  - "representation problem"
+  - "positive definite"
+  - "orthogonal sublattice"
+  - "index-p sublattice"
+  - "Cornacchia"
+  - "unimodular congruence"
+  - "flatter"
+observed_features:
+  - "Applicable pattern: public key is a large positive-definite symmetric integer matrix Q (e.g. n >= 32 or n = 144) hidden by unimodular congruence U^T * Q0 * U, and verification checks x * Q * x == target (derived from hash of message) for integer vector x."
+  - "Applicable pattern: naive fpylll Gram-matrix LLL wrapper wrestling or factoring det(Q) stalls, whereas Sage's native Q.LLL_gram() + orthogonal subform descent forges a valid vector x directly."
+prerequisites:
+  - "SageMath (`sage`) and `flatter` are available in the `crypto` sandbox."
+  - "Public quadratic form Q is positive-definite over ZZ with enough dimension (typically n >= 8) to peel mutually Q-orthogonal low-rank subforms."
+key_insight: "To solve x^T Q x = target over ZZ for a high-dimensional positive-definite integral quadratic form Q, you do NOT need to recover the hidden trapdoor factorization or fight fpylll's Gram API. First reduce Q in Sage via L = Q.LLL_gram(); Q_red = L.T * Q * L. Second, maintain a Q_red-orthogonal complement D via right_kernel_LLL(V * Q_red) (built as [I_n | (V*Q_red)^T * 2^24] reduced with M.LLL(algorithm='flatter'), then Gram-reduced with (D*Q_red*D.T).LLL_gram()). Third, exploit index-p binary descent: for any 2D subform M = [[a, b], [b, c]] and prime p with (b^2 - a*c) a square mod p, solving a + 2*b*d + c*d^2 ≡ 0 (mod p) gives D_p = [[1, d], [0, p]] such that M' = (D_p * M * D_p.T) / p is still integral and positive-definite, shrinking the shortest vector norm by ~sqrt(p) after M'.LLL_gram(). Iterating this twice produces a 2D orthogonal sublattice S0 with Gram matrix p1*p2*diag(r, 1) (tiny r <= 2^12), after which solving target - v_t^T Q v_t - d2*p2*r2^2 = p1*p2*u for a pseudoprime u with (-r/u) = 1 reduces the final representation to a single index-u descent of S0 (equivalent to Cornacchia r*x^2 + y^2 = u)."
+solution_steps:
+  - "Load the public Gram matrix Q and exact target integer t, confirming matrix orientation (e.g. row vector x * Q * x == t vs column vector, and congruence transform L.T * Q * L)."
+  - "Gram-reduce Q in Sage with L = Q.LLL_gram() and set Q_red = L.T * Q * L (for dim ~144 this takes ~2-3 minutes, so run it ONCE with sufficient command timeout >= 300s and cache save((L, Q_red), '/work/reduced_pk.sobj') to disk; verify exact row/column orientation so v * Q_red * v == (L * v) * Q * (L * v))."
+  - "Implement OrthoSpace tracking chosen rows V and maintaining a short Q_red-orthogonal basis D: compute the right kernel of V * Q_red via block_matrix(ZZ, [[I_n, (V*Q_red).T * 2^24]]).LLL(algorithm='flatter')[:-k, :-k] (~2.5s). IMPORTANT: do NOT call full ~140x140 LLL_gram() again inside OrthoSpace.get_kernel() (each 140x140 LLL_gram costs ~2.5 minutes and will blow the timeout); the flatter kernel D already has short ~58-bit norms directly, and if you want even shorter vectors, sort rows of D by v*Q_red*v and run LLL_gram() ONLY on the top 20-30 shortest rows (<0.2s)."
+  - "Implement binary index-p descent reduce_p(M, p, d): solve a + 2*b*d + c*d^2 ≡ 0 (mod p) using sqrt(b^2 - a*c mod p), form D_p = [[1, d], [0, p]], set M2 = (D_p * M * D_p.T) / p over ZZ, Gram-reduce T = M2.LLL_gram(), and return shortest norm ((v*M*v)//p, v*T_sub)."
+  - "Bootstrap S0 of form p1*p2*diag(r, 1) with small r (e.g. <= 2^12): (a) pick a coprime short 2D pair S0 from O.D and an orthogonal short vector v1 of prime norm p1 with (-det(S0)/p1) = 1 whose descent of S0 gives small r1 (e.g. <= 2^45), merging into S0 = p1*diag(r1, 1); (b) peel two orthogonal 2D forms S1, S2 with (-det/p1) = 1, descend both mod p1, enumerate short linear combinations u = p1a*x^2 + p1b*y^2 that are pseudoprime with (-r1/u) = 1 until descending S0 by p2 = u gives r <= 2^12, yielding S0 = p1*p2*diag(r, 1)."
+  - "Peel one more orthogonal 2D form S2_extra with (-det/p2) = 1 and descend mod p2 to get vector v2 of norm d2*p2. In the remaining orthogonal complement M_rem = O.D * Q_red * O.D.T, pick a short base vector vt_base solving vt_base^T M_rem vt_base ≡ target (mod p2), then iterate vt = v_short * p2 + vt_base, compute r2 = sqrt((target - vt^T M_rem vt)/(d2*p2) mod p1), shift r2_cand = r2 + c2*p1 until u = (target - vt^T M_rem vt - d2*p2*r2_cand^2)/(p1*p2) > 0 is pseudoprime with (-r/u) = 1, and descend S0 by u; when reduced norm equals 1, extract v0 and assemble final_v = vt*O.D + r2_cand*v2 + v0, transform back with L, verify final_v * Q * final_v == target and sig.verify(...) == True, and submit."
+failed_attempts:
+  - "Wrestling with fpylll GSO.Mat(gram=True) APIs when Sage provides Q.LLL_gram() natively wastes many turns."
+  - "Attempting to factor det(Q) or recover the original secret block primes fails when the public key is high-dimensional or unimodularly scrambled."
+  - "Using plain LLL instead of algorithm='flatter' for the right-kernel lattice on dimension ~144 is unnecessarily slow."
+verification:
+  status: "unverified"
+  method: "Verify every coordinate of final_v is an integer, final_v * Q * final_v == target exactly over ZZ, and the challenge's own verify() function returns True before sending to the remote service."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "High-dimensional positive-definite quadratic form representation forgery via Gram LLL and orthogonal index-p descent (SekaiCTF 2026 needLe in a multivariate sekai method)"

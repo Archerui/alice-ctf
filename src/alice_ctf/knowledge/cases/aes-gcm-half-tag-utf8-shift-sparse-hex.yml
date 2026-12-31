@@ -1,0 +1,49 @@
+id: "aes-gcm-half-tag-utf8-shift-sparse-hex"
+title: "Method Example: AES-GCM Nonce Reuse with Partial Tag Leaks, UTF-8 Length Shifting, and Sparse Hex-Bit Affine Enumeration"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Break AES-GCM when key and nonce are reused across queries, only partial tag bits (e.g. alternating nibbles) are leaked, and attacker-chosen Unicode characters shift a secret hex string inside the plaintext: pick 1/2/3/4-byte UTF-8 prefixes to get same-length queries (recovering H via linear GF(2) solve + fourth root H = (H^4)^(2^126)) and adjacent-length shifted queries (yielding a GF(2) linear system on the 5-bit lowercase-hex encoding), then enumerate sparse '8'/'9' bit positions (Hamming weight <= 5) to collapse the residual affine space and filter candidates via AES_K(0) == H, followed by 2^16 CTR-tail search for non-12-byte nonce J0."
+keywords:
+  - "AES-GCM"
+  - "GCM"
+  - "nonce reuse"
+  - "GHASH"
+  - "half tag"
+  - "partial tag"
+  - "UTF-8"
+  - "length shift"
+  - "GF(2)"
+  - "affine space"
+  - "sparse bit enumeration"
+  - "hex ASCII"
+  - "16-byte nonce"
+  - "J0"
+observed_features:
+  - "Applicable pattern: AES-GCM encrypts f'{ch}|...{key.hex()}' under reused (key, nonce) and leaks only half of each tag (e.g. hexdigest()[0::2] in round 0, [1::2] in round 1), while slicing input()[:6] by Unicode code points rather than bytes."
+  - "Applicable pattern: generic Z3/SAT/Gröbner enumeration over a ~48-dim GF(2) affine space of hex ASCII characters times out, even though only ~2^16 valid hex keys exist."
+prerequisites:
+  - "PyCryptodome (`Crypto.Cipher.AES`) and Python 3 are available in the sandbox."
+  - "Service allows multiple chosen Unicode prefixes under the same (key, nonce) pair."
+key_insight: "Exploit Unicode code-point slicing to emit messages of exact byte lengths (L-1, L, L, L, L+1, L+2) in 6 characters (e.g. 'Aéקˎ€😀' of UTF-8 lengths 1,2,2,2,3,4). First, XOR two independent pairs among the three equal-length (L-byte) messages: identical CTR keystream and length blocks cancel, leaving T_a ^ T_b = delta_0 * H^4 (linear in the 128 bits of H^4 over GF(2)), so 2 * 64 visible tag bits uniquely solve H^4 and H = (H^4)^(2^126) in GF(2^128). Second, compare adjacent-length pairs (L-1 vs L, and L+1 vs L+2): shifting the repeated secret hex suffix by 1 byte cancels almost all CTR keystream bytes, leaving only 2 fresh keystream bytes (16 bits) plus the 32 lowercase-hex characters (each encoded by 5 varying bits (l0, l1, l2, l3, alpha) since '0'-'9' have 0x30+v and 'a'-'f' have 0x60+v-9), giving 128 GF(2) linear equations in 176 unknowns (48D affine space). Third, NEVER throw this 48D space at Z3/SAT: notice bit l3 (value 8) is 1 ONLY for ASCII '8' and '9' (probability 1/8 per char, expected Hamming weight ~4 across 32 chars). Put all 32 l3 bits as free coordinates plus 16 residual bits, enumerate l3 supports in increasing Hamming weight w=0..5 (covering ~80% of random keys; reconnect if a key has w > 5), and for every position with l3=1 enforce the 3 linear validity equations l1=0, l2=0, alpha=0—collapsing the 16 residual bits to ~(16 - 3w) bits, checking each valid hex candidate against AES_K(0) == H in milliseconds. Finally, once keys[0] is accepted and round 1 completes full 128-bit tags, combine the L-byte and (L+2)-byte full tag equations (XORing T_L * H into T_{L+2}) to cancel shared CTR blocks and leave only 2 unknown CTR bytes (2^16 search for M = AES_K(J0), decrypt to J0, verify AES_K(inc32(J0, block))[:2], and invert 16-byte nonce J0 = N*H^2 ^ 128*H against all 6 tags)."
+solution_steps:
+  - "Verify PyCryptodome's GF(2^128) bit ordering (MSB-first reflection, polynomial x^128 + x^7 + x^2 + x + 1) and 16-byte nonce J0 = GHASH_H(nonce || 0^64 || len_bits(128)) = N*H^2 ^ (128*H) on a local test instance before touching the remote."
+  - "Send six Unicode characters with UTF-8 byte lengths (1, 2, 2, 2, 3, 4) (choosing the three 2-byte characters so their first-block XOR deltas give a full-rank 128x128 GF(2) system on the 64 high-nibble tag bits)."
+  - "Solve the 128x128 GF(2) linear system from the two 48-byte tag differences to obtain X = H^4 (or appropriate power H^k for message block count), then compute H = gf_pow(X, 1 << 126) (4th root in GF(2^128))."
+  - "Express each of the 32 lowercase hex characters using 5 GF(2) bits (b0,b1,b2,b3,alpha) (where ASCII byte = 0x30 ^ (alpha * 0x50) ^ (b3<<3) ^ (b2<<2) ^ (b1<<1) ^ b0, plus validity constraints: alpha=1 => (b3=0 and (b2,b1,b0) in 1..6), alpha=0 & b3=1 => (b2=0, b1=0)). Build the 128 linear equations over GF(2) from the (47 vs 48) and (49 vs 50) high-nibble tag differences in the 176 variables (160 key-hex bits + 16 fresh CTR tail bytes z47, z49)."
+  - "Row-reduce the 128x176 system over GF(2) placing the 32 b3 bits (the '8'/'9' indicator bits) LAST in column order so as many as possible are free variables (if 1-2 b3 columns still become pivots, do NOT abort—simply treat their pivot equations as extra linear constraints on the residual free variables!). Precompute each variable's affine expression in the free variables using integer bitmasks, then enumerate b3 supports of Hamming weight w = 0..5: for each support, plug b3 values into any b3-pivot equations plus the 3*w linear constraints (b2=b1=alpha=0 at each b3=1 index), solve the tiny residual bitmask system over GF(2) (~max(0, 16-3w) free bits), filter by hex ASCII validity, and check AES.new(key_cand, AES.MODE_ECB).encrypt(bytes(16)) == H."
+  - "If no key is found up to weight 5 (happens ~20% of the time), reconnect for a fresh random key. Once keys[0] is found, submit it, replay the same 6 Unicode characters in round 1, interleave high/low nibbles into 6 full 128-bit tags, eliminate shared CTR blocks between the 48-byte and 50-byte tags to run the 2^16 search for the 2 remaining CTR bytes -> M = AES_K(J0) -> J0 -> 16-byte nonce N = (J0 ^ 128*H) * H^{-2}, verify against all 6 tags, submit keys[1], and print the flag."
+failed_attempts:
+  - "Throwing the 48-dimensional GF(2) affine hex-validity system into Z3, SAT solvers, BDDs, or Sage Gröbner bases times out; sparse Hamming-weight enumeration on the '8'/'9' indicator bit l3 solves it in seconds."
+  - "Using only 1-byte ASCII characters keeps all messages the same length and fails to generate the shifted adjacent-length equations needed to cancel CTR keystream and expose the key hex bytes."
+verification:
+  status: "unverified"
+  method: "Self-test the complete solver on a local known (keys[0], keys[1]) instance verifying exact recovery of H, keys[0], and keys[1], then run against the remote service and verify the flag."
+  evidence: []
+skill_ids:
+  - "crypto"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "AES-GCM nonce reuse + partial-tag leak + UTF-8 length shifting + sparse '8'/'9' hex-bit affine enumeration (BlackHat MEA 2026 Reduce, Reuse, Recycle method)"
