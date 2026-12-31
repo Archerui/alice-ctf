@@ -1,0 +1,49 @@
+id: "rsa-mixed-exponent-crt-coppersmith"
+title: "Method Example: Generalized Hastad Broadcast with Distinct Small Exponents via CRT Coppersmith and flatter"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Recover a shared small unpadded RSA plaintext m encrypted under k pairwise-coprime moduli n_i with distinct small exponents e_i (e.g. e = 7, 11, 13) by combining m^{e_i} ≡ c_i (mod n_i) via CRT idempotents into one monic degree-max(e_i) polynomial mod N = prod(n_i), reducing the Coppersmith shift lattice with flatter, and extracting (x - m) via pairwise flint.fmpz_poly GCD."
+keywords:
+  - "RSA"
+  - "broadcast attack"
+  - "Hastad"
+  - "distinct exponents"
+  - "mixed exponents"
+  - "CRT"
+  - "Coppersmith"
+  - "flatter"
+  - "python-flint"
+  - "small root"
+  - "polynomial GCD"
+observed_features:
+  - "Applicable pattern: same unpadded message m encrypted under k >= 2 pairwise-coprime RSA moduli n_i with distinct small public exponents e_1 < e_2 < ... < e_k (so standard same-exponent Hastad broadcast does not directly apply)."
+  - "Applicable pattern: m is small enough that m < (prod n_i)^(1 / max(e_i)) (e.g. ~600-bit flag with three 3072-bit moduli and max exponent 13, giving N^(1/13) ~ 709 bits)."
+prerequisites:
+  - "All (e_i, n_i, c_i) tuples are parsed and pairwise gcd(n_i, n_j) == 1."
+  - "flatter CLI and python-flint are available in the sandbox."
+key_insight: "Multiply each lower-exponent equation m^{e_i} - c_i ≡ 0 (mod n_i) by x^{d - e_i} where d = max(e_i), then combine with CRT idempotents E_i = (N/n_i) * inv(N/n_i, n_i) into a single monic degree-d polynomial f(x) = x^d - sum_i E_i*c_i*x^{d - e_i} (mod N). Reduce the Howgrave-Graham shift lattice g_{i,j}(x) = x^j * N^{m-i} * f(x)^i (i=1..m, j=0..d-1, scaled by X^k) using flatter, then take pairwise flint.fmpz_poly.gcd() across the shortest ~12 reduced polynomials to recover (x - m) in milliseconds without factoring a high-degree polynomial."
+solution_steps:
+  - "Parse all (e_i, n_i, c_i), verify pairwise gcd(n_i, n_j) == 1, compute N = prod(n_i), d = max(e_i), and check theoretical bound log2(N) / d against expected message bit length."
+  - "Compute CRT idempotents E_i = (N // n_i) * pow(N // n_i, -1, n_i) % N and form monic polynomial f(x) = x^d - sum_i ((E_i * c_i) % N) * x^{d - e_i} mod N."
+  - "Choose root bound X (e.g. 2^600 for a ~600-bit flag) and shift parameter m large enough that Howgrave-Graham holds with margin (e.g. m = 8 for d = 13, X = 2^600 -> 104 x 117 matrix). Build rows g_{i,j}(x) = x^j * N^{m-i} * f(x)^i for i = 1..m, j = 0..d-1, scaling column k by X^k."
+  - "Call sys.set_int_max_str_digits(0), format the matrix in FPLLL [[...]] syntax (see references/multivariate-coppersmith-flatter.md), and run `flatter` to reduce it in seconds."
+  - "Unscale the shortest ~12 reduced rows by dividing column k by X^k to form flint.fmpz_poly polynomials over Z[x]."
+  - "Compute pairwise flint.fmpz_poly.gcd(p_a, p_b) among those short polynomials (and factor any low-degree common factor) to immediately read off linear factors (x - m); test each candidate m against pow(m, e_i, n_i) == c_i for all i and decode the flag."
+failed_attempts:
+  - "Picking too small a shift parameter m (e.g. m=3, bound ~541 bits) fails when the message is ~590 bits; always check the exact determinant/Howgrave-Graham bound before reducing."
+  - "Factoring a single degree-116 reduced polynomial over Z[x] is slow and error-prone compared to taking pairwise polynomial GCDs across the top 10–12 short rows."
+  - "Forgetting sys.set_int_max_str_digits(0) crashes Python when formatting 9000+ bit N^m entries for flatter."
+verification:
+  status: "unverified"
+  method: "Verify pow(m, e_i, n_i) == c_i for every (e_i, n_i, c_i) triple and verify any local flag hash checker before submitting."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+  - "rsa-factorization"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "Generalized Hastad mixed-exponent CRT Coppersmith with flatter and multi-row polynomial GCD (Thryve CTF 2026 Blue Boy method)"

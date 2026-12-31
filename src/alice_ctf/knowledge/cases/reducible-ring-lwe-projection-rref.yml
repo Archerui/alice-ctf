@@ -1,0 +1,47 @@
+id: "reducible-ring-lwe-projection-rref"
+title: "Method Example: Ring-LWE with Reducible Cyclotomic Modulus Projection and RREF-Sparse Auxiliary Constraints"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Attack Ring-LWE over a reducible ring Z_Q[x]/(x^{k*r} + 1) (where odd r > 1 divides N so x^k + 1 divides x^N + 1) paired with auxiliary modular linear equations M*s ≡ u (mod P): project the Ring-LWE sample modulo x^k + 1 to shrink lattice dimension by factor r, RREF M over GF(P) to expose hidden sparse block constraints, recover the projected secret via Kannan BKZ/sieving, and lift back to the full ternary secret with Z3/CP-SAT."
+keywords:
+  - "Ring-LWE"
+  - "RLWE"
+  - "reducible modulus"
+  - "cyclotomic projection"
+  - "ternary secret"
+  - "Kannan embedding"
+  - "BKZ"
+  - "flatter"
+  - "RREF"
+  - "sparse constraints"
+  - "Z3"
+observed_features:
+  - "Applicable pattern: noisy negacyclic polynomial product B ≡ a * s + e (mod Q, x^N + 1) with small ternary secret s in {-1, 0, 1}^N where N = k * r has an odd factor r > 1 (e.g. N = 192 = 64 * 3)."
+  - "Applicable pattern: auxiliary exact linear equations M * s ≡ u (mod P) over a small prime P whose RREF reveals sparse disjoint variable blocks."
+prerequisites:
+  - "Ring parameters (N, Q, E), sample (a, B), and auxiliary system (M, u, P) are parsed."
+  - "flatter, fpylll, python-flint, and z3-solver are available in the sandbox."
+key_insight: "Never attack the full 2N+1 dimensional RLWE lattice when N = k*r has an odd divisor r > 1: because x^k + 1 divides x^{k*r} + 1 over Z, reducing B ≡ a*s + e modulo x^k + 1 collapses the secret to k small integers t_i = sum_{m=0}^{r-1} (-1)^m s_{i + m*k} in [-r, r] and error |e'_i| <= r*E, shrinking the Kannan lattice dimension from 2N+1 to 2k+1 (e.g. 385 -> 129). Simultaneously, RREF of M over GF(P) via flint.nmod_mat exposes sparse low-weight blocks that let Z3/constraint propagation lift t back to the unique ternary vector s in milliseconds."
+solution_steps:
+  - "Factor N = k * r (with largest power-of-two k and odd r > 1) and verify x^k + 1 divides x^N + 1 over Z."
+  - "Compute RREF of [M | u] over GF(P) with flint.nmod_mat(aug, P).rref() to inspect row weights and disjoint variable blocks."
+  - "Project a and B modulo x^k + 1: ap[i] = sum_{m=0}^{r-1} (-1)^m a[i + m*k] mod Q, Bp[i] = sum_{m=0}^{r-1} (-1)^m B[i + m*k] mod Q."
+  - "Build the (2k+1) x (2k+1) Kannan embedding lattice [Q*I_k, 0, 0; A'_T, W*I_k, 0; -Bp, 0, C] with W ~ round(std(e') / std(t)) (e.g. W=25, C~40 for E=35, r=3). Pre-reduce with flatter, then escalate fpylll BKZ block sizes (24 -> 32 -> 40 -> 46+; note tight instances around dim 129 may require BKZ-46+ or lattice sieving)."
+  - "Once t is recovered (verify |t_i| <= r and |(A'*t - Bp) mod_centered Q| <= r*E), feed the k integer equations sum (-1)^m s_{i+m*k} == t_i together with all RREF-sparse mod-P equations (pre-enumerating valid ternary tuples per sparse block) into Z3 / backtracking to recover the unique ternary vector s."
+  - "Verify s passes all exact mod-P checks and max|centered(B - a*s)| <= E, then derive and print the flag."
+failed_attempts:
+  - "Running flatter/LLL directly on the full 385-dim unprojected RLWE lattice cannot reach the planted vector because LLL's Hermite factor 1.0219^385 overwhelms the target norm."
+  - "Inspecting raw dense M without computing its RREF over GF(P) hides the sparse block structure."
+verification:
+  status: "unverified"
+  method: "Verify every entry of s is in {-1, 0, 1}, M*s ≡ u (mod P) exactly, and max|centered(B - product(a, s))| <= E."
+  evidence: []
+skill_ids:
+  - "crypto"
+  - "lattice-cryptanalysis"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "Reducible Ring-LWE quotient projection + RREF sparsity + constraint lifting (COMPFEST CTF 2026 NacreVault method)"
