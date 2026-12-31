@@ -49,3 +49,19 @@ def test_passive_source_read_does_not_mark_live_protocol_seen() -> None:
     # Even if source code text happens to contain a live-protocol marker string,
     # passive source reads must never trigger live_protocol_seen.
     assert has_live_protocol_observation("Welcome\n") is True
+
+
+def test_path_probe_loop_with_200_and_404_does_not_trigger_environment_error() -> None:
+    challenge = Challenge(
+        name="webhook",
+        category="crypto",
+        description="Target runs at http://owners-draw-srv:8080 with /sample and /webhook.",
+    )
+    result = CommandResult(
+        command='for p in / /webhook /flag; do curl -sS -i "http://owners-draw-srv:8080$p"; done',
+        exit_code=0,
+        stdout="HTTP/1.0 200 OK\n\n{}\nHTTP/1.0 404 Not Found\n\n{}",
+        stderr="",
+        duration_sec=0.1,
+    )
+    assert detect_environment_issue(result, challenge) is None

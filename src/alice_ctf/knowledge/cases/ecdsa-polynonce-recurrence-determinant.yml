@@ -1,0 +1,46 @@
+id: "ecdsa-polynonce-recurrence-determinant"
+title: "Method Example: ECDSA Polynomial Nonce Recurrence Attack (Polynonce) via Symbolic Determinant in GF(n)[d]"
+kind: "method_example"
+status: "unverified"
+version: 1
+category: "crypto"
+summary: "Recover an ECDSA private key d from a handful of signatures whose nonces follow an unknown low-degree polynomial recurrence k_{i+1} = f(k_i) mod n (Kudelski Security Polynonce attack): express each nonce as a linear polynomial k_i(d) = s_i^(-1)*(z_i + r_i*d) in GF(n)[d], build the (D+2)x(D+2) singular-curve matrix with rows [1, k_i(d), ..., k_i(d)^D, k_{i+1}(d)] for degrees D = 1..4, take its determinant over GF(n)[d], and find roots in milliseconds (verifying d*G == Q)."
+keywords:
+  - "ECDSA"
+  - "Polynonce"
+  - "polynomial nonce"
+  - "nonce recurrence"
+  - "k_{i+1} = f(k_i)"
+  - "quadratic recurrence"
+  - "determinant"
+  - "Vandermonde"
+  - "secp256k1"
+  - "univariate roots"
+  - "Kudelski"
+observed_features:
+  - "Applicable pattern: 4 to 10+ ECDSA signatures (r_i, s_i, z_i) under the same private key d with no obvious nonce reuse or MSB bias, and testing k_i = P(i) (polynomial in signature index i) fails."
+  - "Applicable pattern: nonces are generated iteratively via k_{i+1} = c_0 + c_1*k_i + c_2*k_i^2 + ... (mod n) (including LCG D=1, quadratic D=2, cubic D=3, quartic D=4)."
+prerequisites:
+  - "SageMath (`sage`) is available in the `crypto` sandbox."
+  - "At least D + 2 consecutive signatures (i.e. D + 3 total signatures, e.g. 5+ signatures for quadratic D=2)."
+key_insight: "Distinguish 'polynomial in the index' (k_i = P(i)) from 'polynomial recurrence in the previous nonce' (k_{i+1} = f(k_i) mod n, the Kudelski Polynonce model). Because each ECDSA nonce k_i(d) = s_i^(-1)*(z_i + r_i*d) is degree 1 in the single unknown d over GF(n), D + 2 transitions (k_i, k_{i+1}) lying on a degree-D curve y = sum_{j=0}^D c_j x^j force the (D+2)x(D+2) matrix M(d) with rows [1, k_i(d), ..., k_i(d)^D, k_{i+1}(d)] to have determinant 0 mod n. Computing det(M(d)) in GF(n)[d] gives a low-degree univariate polynomial (degree D*(D+1)/2 + 1, e.g. degree 4 for D=2) whose roots are found in milliseconds via det.roots() in Sage. Checking d*G == Q (and verifying the interpolated recurrence across remaining signatures) immediately identifies the exact private key d."
+solution_steps:
+  - "Parse the curve order n, generator G, public key Q, and signatures (r_i, s_i, z_i) (verifying z_i = SHA-256(msg) matches each signature against Q)."
+  - "In Sage over R.<d> = PolynomialRing(GF(n)), define linear nonce polynomials nonces = [GF(n)(s_i)^(-1) * (GF(n)(z_i) + GF(n)(r_i)*d) for (r_i, s_i, z_i) in sigs]."
+  - "Note: if signatures may have low-s normalization (s_i or n - s_i), test raw s_i first, and if needed also test sign flips on the first D+3 signatures."
+  - "For degree D in 1, 2, 3, 4 (while len(nonces) >= D + 3): form the (D+2)x(D+2) matrix rows = [[nonces[i]^j for j in range(D + 1)] + [nonces[i + 1]] for i in range(D + 2)] over R, compute poly = matrix(R, rows).det(), and iterate over root, _ in poly.roots()."
+  - "For each candidate root d_cand = int(root), check d_cand * G == Q (or verify that Lagrange interpolation of (k_i(d_cand), k_{i+1}(d_cand)) holds for all remaining transitions)."
+  - "Once d is verified against Q, derive the symmetric decryption key/IV per the challenge specification and decrypt the flag."
+failed_attempts:
+  - "Assuming 'polynonce' means k_i = P(i) (a polynomial in the signature index i or message hash) instead of the recurrence k_{i+1} = f(k_i) mod n wastes the entire time budget."
+  - "Using heavy multivariate Groebner bases or brute-forcing permutations when the (D+2)x(D+2) determinant in GF(n)[d] solves the recurrence directly in <0.1 seconds."
+verification:
+  status: "unverified"
+  method: "Verify d * G == Q on the curve, verify the Lagrange-interpolated polynomial recurrence holds for all transitions, and verify AEAD tag / flag format on decryption."
+  evidence: []
+skill_ids:
+  - "crypto"
+artifact_refs: []
+source:
+  type: "curated_writeup"
+  reference: "ECDSA polynomial nonce recurrence attack (Kudelski Security Polynonce) via univariate determinant in GF(n)[d] (H7CTF 2026 Polynonce method)"

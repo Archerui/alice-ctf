@@ -122,8 +122,10 @@ def detect_environment_issue(result: CommandResult, challenge: Challenge) -> Env
     if any(pattern in combined for pattern in network_patterns):
         return EnvironmentIssue("network connection to current target failed", target)
 
-    if command_checks_base_target(result.command, targets) and re.search(
-        r"http/\S+\s+(404|410|502|503|504)\b", combined
+    if (
+        command_checks_base_target(result.command, targets)
+        and re.search(r"http/\S+\s+(404|410|502|503|504)\b", combined)
+        and not re.search(r"http/\S+\s+[23]\d\d\b", combined)
     ):
         return EnvironmentIssue("base web target returned an unavailable HTTP status", target)
 
@@ -154,9 +156,12 @@ def command_checks_base_target(command: str, targets: list[str]) -> bool:
             parsed_netloc == target.lower() or parsed_host.lower() == target.lower().split(":", 1)[0]
             for target in targets
         ):
-            current_urls.append(parsed)
+            current_urls.append((url, parsed))
     if current_urls:
-        return all(parsed.path in {"", "/"} for parsed in current_urls)
+        return all(
+            parsed.path in {"", "/"} and "$" not in url and "{" not in url
+            for url, parsed in current_urls
+        )
 
     tokens = re.split(r"\s+", command)
     for token in tokens:
