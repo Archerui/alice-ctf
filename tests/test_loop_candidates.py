@@ -241,19 +241,47 @@ def test_loop_stops_on_base_target_404_environment_issue(tmp_path: Path) -> None
         name="down-web",
         category=Category.WEB,
         description="Remote: http://down.example/",
-        limits=Limits(max_steps=3),
+        limits=Limits(max_steps=5),
     )
-    llm = StaticLLMClient(
-        '{"action":"run_command","command":"curl -i http://down.example/","rationale":"检查主站是否可用"}'
+    llm = SequenceLLMClient(
+        [
+            '{"action":"run_command","command":"curl -i http://down.example/","rationale":"首次检查主站是否可用"}',
+            '{"action":"run_command","command":"ls /work","rationale":"本地检查文件"}',
+            '{"action":"run_command","command":"curl -sS -i http://down.example/","rationale":"第二次检查主站是否可用"}',
+            '{"action":"run_command","command":"curl -v http://down.example/","rationale":"第三次检查主站是否可用"}',
+        ]
     )
-    executor = FakeExecutor(
-        CommandResult(
-            command="curl -i http://down.example/",
-            exit_code=0,
-            stdout="HTTP/1.1 404 Not Found\n\nmissing\n",
-            stderr="",
-            duration_sec=0.01,
-        )
+    executor = SequenceExecutor(
+        [
+            CommandResult(
+                command="curl -i http://down.example/",
+                exit_code=0,
+                stdout="HTTP/1.1 404 Not Found\n\nmissing\n",
+                stderr="",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="ls /work",
+                exit_code=0,
+                stdout="challenge.yml\n",
+                stderr="",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="curl -sS -i http://down.example/",
+                exit_code=0,
+                stdout="HTTP/1.1 404 Not Found\n\nmissing\n",
+                stderr="",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="curl -v http://down.example/",
+                exit_code=0,
+                stdout="HTTP/1.1 404 Not Found\n\nmissing\n",
+                stderr="",
+                duration_sec=0.01,
+            ),
+        ]
     )
 
     result = AgentLoop(
@@ -266,9 +294,110 @@ def test_loop_stops_on_base_target_404_environment_issue(tmp_path: Path) -> None
     ).run()
 
     notes = (tmp_path / "alice-notes.md").read_text(encoding="utf-8")
+    assert executor.calls == 4
     assert result.status == "environment_error"
     assert "请检查或重启远程环境" in (result.reason or "")
     assert "环境异常" in notes
+
+
+def test_loop_tolerates_transient_connection_reset_and_resets_streak_on_success(tmp_path: Path) -> None:
+    challenge = Challenge(
+        name="flaky-remote",
+        category=Category.PWN,
+        description="Remote: nc target.example 1337",
+        limits=Limits(max_steps=6),
+    )
+    llm = SequenceLLMClient(
+        [
+            '{"action":"run_command","command":"python3 -c \'# probe 1 target.example:1337\'","rationale":"first probe"}',
+            '{"action":"run_command","command":"python3 -c \'# probe 2 target.example:1337\'","rationale":"second probe"}',
+            '{"action":"run_command","command":"python3 -c \'# probe 3 target.example:1337\'","rationale":"third probe succeeds"}',
+            '{"action":"run_command","command":"python3 -c \'# probe 4 target.example:1337\'","rationale":"fourth probe resets"}',
+            '{"action":"finish","status":"give_up","rationale":"done testing"}',
+        ]
+    )
+    executor = SequenceExecutor(
+        [
+            CommandResult(
+                command="python3 -c '# probe 1 target.example:1337'",
+                exit_code=1,
+                stdout="",
+                stderr="ConnectionResetError: [Errno 104] Connection reset by peer\n",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="python3 -c '# probe 2 target.example:1337'",
+                exit_code=1,
+                stdout="",
+                stderr="ConnectionResetError: [Errno 104] Connection reset by peer\n",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="python3 -c '# probe 3 target.example:1337'",
+                exit_code=0,
+                stdout="banner ok\n",
+                stderr="",
+                duration_sec=0.01,
+            ),
+            CommandResult(
+                command="python3 -c '# probe 4 target.example:1337'",
+                exit_code=1,
+                stdout="",
+                stderr="ConnectionResetError: [Errno 104] Connection reset by peer\n",
+                duration_sec=0.01,
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        challenge=challenge,
+        challenge_dir=tmp_path,
+        llm=llm,
+        executor=executor,  # type: ignore[arg-type]
+        planning_steps=0,
+        language="en",
+    )
+    result = loop.run()
+
+    assert executor.calls == 4
+    assert result.status == "give_up"
+    assert loop.environment_issue_streak == 1
+
+
+def test_loop_still_accepts_flag_printed_before_transient_connection_reset(tmp_path: Path) -> None:
+    challenge = Challenge(
+        name="reset-after-flag",
+        category=Category.CRYPTO,
+        description="Remote: nc target.example 1337",
+        flag_regex=r"flag\{[^}]+\}",
+        limits=Limits(max_steps=3),
+    )
+    llm = SequenceLLMClient(
+        [
+            '{"action":"run_command","command":"python3 solve.py target.example 1337","rationale":"run exploit"}',
+        ]
+    )
+    executor = FakeExecutor(
+        CommandResult(
+            command="python3 solve.py target.example 1337",
+            exit_code=0,
+            stdout="flag{printed_before_rst}\n",
+            stderr="Connection reset by peer\n",
+            duration_sec=0.01,
+        )
+    )
+
+    result = AgentLoop(
+        challenge=challenge,
+        challenge_dir=tmp_path,
+        llm=llm,
+        executor=executor,  # type: ignore[arg-type]
+        planning_steps=0,
+        language="en",
+    ).run()
+
+    assert result.status == "success"
+    assert result.flag == "flag{printed_before_rst}"
 
 
 def test_loop_skips_exact_repeated_commands(tmp_path: Path) -> None:

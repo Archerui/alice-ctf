@@ -25,7 +25,11 @@ from .candidates import (
     candidate_is_finalizable,
 )
 from .config import Language
-from .environment import detect_environment_issue
+from .environment import (
+    command_mentions_target,
+    detect_environment_issue,
+    extract_targets_from_challenge,
+)
 from .executor import DockerExecutor
 from .flag import matches_flag
 from .i18n import plan_markdown, t
@@ -51,6 +55,7 @@ DEFAULT_PLANNING_STEPS = 0
 MAX_EXACT_COMMAND_REPEATS = 2
 MAX_PASSIVE_INSPECTION_STREAK = 8
 MAX_LIVE_PROTOCOL_PASSIVE_STREAK = 2
+MAX_CONSECUTIVE_ENVIRONMENT_ISSUES = 3
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _VISIBLE_TEXT_RE = re.compile(r"[\w\u3400-\u9fff]", re.UNICODE)
 
@@ -142,6 +147,7 @@ class AgentLoop:
         # Opening a resumable run must not rewrite shared notes before its
         # environment has been validated and its run lock acquired.
         self.notebook = Notebook(self.challenge_dir / NOTEBOOK_FILENAME, self.challenge, self.language)
+        self.environment_issue_streak = 0
         self.environment_issue_reason: str | None = None
         self.current_plan: PlanResult | None = None
 
@@ -164,6 +170,7 @@ class AgentLoop:
         self.passive_inspection_streak = self.state.passive_inspection_streak
         self.live_protocol_seen = self.state.live_protocol_seen
         self.validated_candidate_revisions = set(self.state.validated_candidate_revisions)
+        self.environment_issue_streak = self.state.environment_issue_streak
         self.environment_issue_reason = self.state.environment_issue_reason
 
     def _save_state(self) -> None:
@@ -173,6 +180,7 @@ class AgentLoop:
         self.state.passive_inspection_streak = self.passive_inspection_streak
         self.state.live_protocol_seen = self.live_protocol_seen
         self.state.validated_candidate_revisions = sorted(self.validated_candidate_revisions)
+        self.state.environment_issue_streak = self.environment_issue_streak
         self.state.environment_issue_reason = self.environment_issue_reason
         self.state.save(self.logger.state_path)
 
@@ -754,6 +762,35 @@ class AgentLoop:
                 f"题目环境可能异常{target_text}：{issue.reason}。请检查或重启远程环境；"
                 "如果地址变化，请先更新 challenge.yml 后再重新运行 solve。旧笔记里的"
                 "历史地址不会作为当前目标。"
+            ),
+        )
+
+    def _track_environment_issue(self, result: Any) -> tuple[str | None, bool]:
+        issue = self._detect_environment_issue(result)
+        if issue is not None:
+            self.environment_issue_streak += 1
+            return issue, self.environment_issue_streak >= MAX_CONSECUTIVE_ENVIRONMENT_ISSUES
+        targets = extract_targets_from_challenge(self.challenge)
+        if targets and command_mentions_target(getattr(result, "command", ""), targets):
+            self.environment_issue_streak = 0
+        return None, False
+
+    def _environment_issue_warning(self, issue: str) -> str:
+        remaining = max(0, MAX_CONSECUTIVE_ENVIRONMENT_ISSUES - self.environment_issue_streak)
+        return _message(
+            self.language,
+            en=(
+                f"Remote target issue observed ({self.environment_issue_streak}/"
+                f"{MAX_CONSECUTIVE_ENVIRONMENT_ISSUES}): {issue} "
+                "This may be transient (for example a crash, reset, or rate limit); "
+                "retry or adjust the probe/script. The run will stop with "
+                f"environment_error after {remaining} more consecutive remote failure(s)."
+            ),
+            zh=(
+                f"检测到远程目标异常（{self.environment_issue_streak}/"
+                f"{MAX_CONSECUTIVE_ENVIRONMENT_ISSUES}）：{issue}"
+                "这可能是偶发断连、服务端崩溃或限流导致；请调整脚本或重新探测。"
+                f"若再连续失败 {remaining} 次，本次运行将以 environment_error 终止。"
             ),
         )
 

@@ -243,7 +243,7 @@ alice s /path/to/challenge
 - If the latest run was interrupted (e.g. `Ctrl-C` or transient error) and
   `challenge.yml`, attachments, and sandbox configuration have not changed, it
   resumes from the saved checkpoint (preserving the saved model, limits,
-  language, planning settings, and single/team mode).
+  language, planning settings, Docker network, sandbox profile, and single/team mode).
 - If `challenge.yml` changed (such as an updated remote address or hint), you
   passed new CLI flags (such as `--workers 4` or `--model`), or the previous
   run finished without a flag, it starts a new run while reusing saved memory,
@@ -254,6 +254,18 @@ alice s /path/to/challenge
 - If the latest run is `recovery_blocked`, it stops and warns you instead of
   silently starting a new run; inspect the workspace and target first, then
   pass `--new` (or run `alice c --runs`).
+
+Plain `alice s` keeps the last saved Docker network even when it automatically
+starts a new run after a configuration change or an unsuccessful attempt.
+For example, after `alice s --network none`, plain `alice s` keeps sandbox
+commands offline. A legacy manifest without a network setting defaults to
+`none`. If the manifest is unreadable or the saved network is invalid,
+automatic recovery stops. When explicitly starting a new run with `--new`
+or a configuration override, pass `--network none` again to keep it offline.
+
+Older version 1 checkpoints containing the retired `retrieved_cases` cache
+are read automatically. No manual edits to saved runs are needed. If the
+checkpoint fails schema validation, recovery preserves the existing `state.json`.
 
 To force a fresh run or explicitly resume a specific older run by path,
 directory name, or `run_id`:
@@ -348,9 +360,10 @@ environment variable to be set; that does not validate the key or guarantee it
 belongs to the provider selected for a particular challenge. To exercise the
 sandbox without an API key, use `alice smoke --fake-llm` after Docker is ready.
 
-Single-agent commands have network access enabled for both remote and
-no-remote challenges. In team mode, subtasks declared local use Docker's
-network-disabled mode; remote subtasks retain network access and are serialized.
+New runs default to Docker's `bridge` network. Use `--network none` to disable
+networking for sandbox commands or `--network NAME` to select a Docker network.
+In team mode, local subtasks always run offline. Remote subtasks use the
+parent's network setting and are serialized.
 For RSA triage it includes `rsa_factordb`, a small helper that queries FactorDB
 and decrypts when `n`, `e`, and `c` are available.
 

@@ -268,6 +268,21 @@ def solve(
         )
         return
 
+    if not new_run and not has_override_flags:
+        decision = _decide_auto_resume(workdir=workdir, language=language)
+        if decision.action == "resume" and decision.run_dir is not None:
+            _resume_saved_run(
+                run=str(decision.run_dir),
+                workdir=workdir,
+                fake_llm_response=fake_llm_response,
+                language=language,
+                explicit=False,
+            )
+            return
+        network = decision.network_mode
+        if decision.notice:
+            console.print(decision.notice, style="cyan", markup=False, soft_wrap=True)
+
     challenge = load_challenge(workdir, schema.resolve() if schema else None)
     try:
         executor = DockerExecutor.for_category(
@@ -277,20 +292,6 @@ def solve(
     except ValueError as exc:
         console.print(str(exc), style="red", markup=False, soft_wrap=True)
         raise typer.Exit(code=2) from None
-    if not new_run and not has_override_flags:
-        decision = _decide_auto_resume(workdir=workdir, executor=executor, language=language)
-        if decision.action == "resume" and decision.run_dir is not None:
-            _resume_saved_run(
-                run=str(decision.run_dir),
-                workdir=workdir,
-                fake_llm_response=fake_llm_response,
-                language=language,
-                explicit=False,
-                executor=executor,
-            )
-            return
-        if decision.notice:
-            console.print(decision.notice, style="cyan", markup=False, soft_wrap=True)
 
     if model:
         challenge.model.name = model
@@ -334,6 +335,7 @@ class _AutoResumeDecision:
     action: str  # "resume" or "new"
     run_dir: Path | None = None
     notice: str | None = None
+    network_mode: str | None = None
 
 
 def _has_running_tool_execution(run_dir: Path) -> bool:
@@ -394,16 +396,39 @@ def _inspect_saved_run(run_dir: Path) -> _SavedRunStatus:
     return _SavedRunStatus(finished=finished, solved=solved, blocked=blocked)
 
 
-def _decide_auto_resume(*, workdir: Path, executor: DockerExecutor, language) -> _AutoResumeDecision:
+def _saved_executor(manifest: RunManifest, challenge: Challenge) -> DockerExecutor:
+    config = getattr(manifest, "executor_identity", {}).get("configuration", {})
+    if not isinstance(config, dict):
+        raise ValueError("Invalid saved sandbox configuration")
+    # A legacy manifest without a network setting cannot authorize networking.
+    network = config.get("network", "none")
+    if not isinstance(network, str):
+        raise ValueError("Invalid saved sandbox network configuration")
+    if "profile" in config:
+        if not isinstance(config["profile"], str):
+            raise ValueError("Invalid saved sandbox profile")
+        return DockerExecutor(profile=config["profile"], network_mode=network)
+    return DockerExecutor.for_category(challenge.category, network_mode=network)
+
+
+def _decide_auto_resume(*, workdir: Path, language) -> _AutoResumeDecision:
     latest_dir = _latest_run_dir_or_none(workdir)
     if latest_dir is None:
         return _AutoResumeDecision(action="new")
-    if not (latest_dir / "manifest.json").is_file() or not (latest_dir / "checkpoints.sqlite").is_file():
-        return _AutoResumeDecision(action="new")
     try:
         manifest = RunManifest.load(latest_dir)
-    except (OSError, ValueError, EnvironmentMismatchError):
-        return _AutoResumeDecision(action="new")
+        challenge = Challenge.model_validate(manifest.challenge)
+        executor = _saved_executor(manifest, challenge)
+    except (OSError, ValueError, EnvironmentMismatchError) as exc:
+        console.print(_message(
+            language,
+            en=f"Cannot restore saved sandbox settings ({exc}). Use --new with an explicit --network to start fresh.",
+            zh=f"无法恢复保存的沙箱设置（{exc}）。如需重新开始，请使用 --new 并用 --network 指定网络。",
+        ), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from None
+
+    if not (latest_dir / "checkpoints.sqlite").is_file():
+        return _AutoResumeDecision(action="new", network_mode=executor.network_mode)
 
     status = _inspect_saved_run(latest_dir)
     if status.blocked:
@@ -413,6 +438,7 @@ def _decide_auto_resume(*, workdir: Path, executor: DockerExecutor, language) ->
     if status.finished:
         return _AutoResumeDecision(
             action="new",
+            network_mode=executor.network_mode,
             notice=_message(
                 language,
                 en="Previous run finished without a flag; starting a new run with saved memory.",
@@ -425,7 +451,7 @@ def _decide_auto_resume(*, workdir: Path, executor: DockerExecutor, language) ->
         try:
             validate(
                 executor=executor,
-                challenge=Challenge.model_validate(manifest.challenge),
+                challenge=challenge,
                 challenge_dir=workdir,
                 work_dir=Path(getattr(manifest, "work_dir", latest_dir / "work")),
                 language=manifest.language,
@@ -434,6 +460,7 @@ def _decide_auto_resume(*, workdir: Path, executor: DockerExecutor, language) ->
         except EnvironmentMismatchError as exc:
             return _AutoResumeDecision(
                 action="new",
+                network_mode=executor.network_mode,
                 notice=_message(
                     language,
                     en=f"Previous unfinished run cannot be resumed ({exc}); starting a new run with saved memory.",
@@ -450,7 +477,6 @@ def _resume_saved_run(
     fake_llm_response: str | None,
     language,
     explicit: bool,
-    executor: DockerExecutor | None = None,
 ) -> None:
     resume_context: dict[str, bool] = {}
 
@@ -479,26 +505,11 @@ def _resume_saved_run(
             if fake_llm_response is not None:
                 loop_kwargs["llm_factory"] = lambda *_args, **_kwargs: StaticLLMClient(fake_llm_response)
         loop_class = _create_team_loop if team_config is not None else AgentLoop
-        saved_network = "bridge"
-        saved_profile: str | None = None
-        exec_id = getattr(manifest, "executor_identity", None)
-        if isinstance(exec_id, dict):
-            exec_cfg = exec_id.get("configuration")
-            if isinstance(exec_cfg, dict):
-                if isinstance(exec_cfg.get("network"), str):
-                    saved_network = exec_cfg["network"]
-                if isinstance(exec_cfg.get("profile"), str):
-                    saved_profile = exec_cfg["profile"]
-        default_executor = (
-            DockerExecutor(profile=saved_profile, network_mode=saved_network)
-            if saved_profile is not None
-            else DockerExecutor.for_category(challenge.category, network_mode=saved_network)
-        )
         loop = loop_class(
             challenge=challenge,
             challenge_dir=challenge_dir,
             llm=llm,
-            executor=executor or default_executor,
+            executor=_saved_executor(manifest, challenge),
             logger=RunLogger(run_dir),
             planning_steps=manifest.planning_steps,
             on_plan=lambda plan: _print_plan(plan, language),

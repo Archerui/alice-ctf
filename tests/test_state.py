@@ -44,6 +44,18 @@ def test_run_state_round_trip_preserves_tool_provenance_and_pending_call(tmp_pat
     assert restored.updated_at.tzinfo is not None
 
 
+def test_legacy_case_cache_is_dropped_without_mutating_the_checkpoint(tmp_path: Path) -> None:
+    state = RunState(run_id="r", workspace_id="w", challenge={}, step=7)
+    legacy = {**state.model_dump(mode="json"), "retrieved_cases": [{"id": "old"}]}
+    snapshot = tmp_path / "state.json"
+    snapshot.write_text(json.dumps(legacy), encoding="utf-8")
+
+    assert RunState.load(snapshot) == RunState.model_validate(legacy) == state
+    assert legacy["retrieved_cases"] == [{"id": "old"}]
+    with pytest.raises(ValidationError, match="unknown_field"):
+        RunState.model_validate({**legacy, "unknown_field": True})
+
+
 def test_snapshot_rejects_unsupported_schema_version(tmp_path: Path) -> None:
     snapshot = tmp_path / "state.json"
     snapshot.write_text(json.dumps({

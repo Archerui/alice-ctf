@@ -58,6 +58,7 @@ class TeamLoop(AgentLoop):
         if isinstance(self.executor, DockerExecutor):
             return DockerExecutor(
                 self.executor.image_name,
+                profile=self.executor.profile,
                 network_mode="none" if remote_access == "none" else self.executor.network_mode,
             )
         # Embedders can supply an explicit factory for non-Docker executors;

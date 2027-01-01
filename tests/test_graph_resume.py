@@ -119,6 +119,31 @@ def test_resume_uses_checkpoint_instead_of_snapshot_and_preserves_work(tmp_path)
     assert len(resumed.state.tool_history) == 1
 
 
+@pytest.mark.parametrize("extra_field", ["retrieved_cases", "unsupported_field"])
+def test_resume_version_one_checkpoint_preserves_progress(tmp_path, extra_field):
+    loop = make_loop(tmp_path, SequenceLLM(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        loop.run()
+    before = loop.logger.state_path.read_bytes()
+    runtime = GraphRuntime(loop)
+    with SqliteSaver.from_conn_string(str(loop.logger.run_dir / "checkpoints.sqlite")) as saver:
+        graph = runtime.build(saver)
+        saved = graph.get_state(runtime.config).values["run"]
+        graph.update_state(runtime.config, {"run": {**saved, extra_field: []}}, as_node="context")
+
+    resumed = make_loop(tmp_path, SequenceLLM(FINISH), resume_from=loop.logger.run_dir)
+    result = resumed.run()
+    if extra_field == "unsupported_field":
+        assert result.status == "recovery_blocked"
+        assert resumed.llm.calls == 0
+        assert loop.logger.state_path.read_bytes() == before
+    else:
+        assert result.status == "done"
+        assert resumed.state.run_id == saved["run_id"]
+        assert resumed.state.step == saved["step"] == 1
+        assert extra_field not in checkpoint(resumed).values["run"]
+
+
 def test_call_id_is_checkpointed_before_dispatch(tmp_path, monkeypatch):
     original = GraphRuntime.execute_tool
 

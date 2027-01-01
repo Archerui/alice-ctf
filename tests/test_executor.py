@@ -399,3 +399,78 @@ def test_sandbox_context_hash_is_isolated_per_profile(tmp_path: Path) -> None:
     (tmp_path / "Dockerfile.base").write_text("FROM ubuntu:24.04\nRUN echo base\n")
     assert sandbox_context_hash(tmp_path, profile="crypto") != crypto_hash_1
     assert sandbox_context_hash(tmp_path, profile="pwn") != pwn_hash_1
+
+
+def test_concurrent_ensure_image_serializes_docker_build(monkeypatch) -> None:
+    import threading
+    import time
+
+    from alice_ctf.executor import SANDBOX_HASH_LABEL
+
+    state_lock = threading.Lock()
+    built_hashes: dict[str, str] = {}
+    build_commands: list[list[str]] = []
+    active_builds = 0
+    max_active_builds = 0
+
+    def fake_run(command, **kwargs):
+        nonlocal active_builds, max_active_builds
+        if command[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[:3] == ["docker", "image", "inspect"]:
+            image_name = command[-1]
+            fmt = command[command.index("-f") + 1]
+            with state_lock:
+                stored = built_hashes.get(image_name)
+            if stored is None:
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            out = f"sha256:{stored}" if fmt == "{{.Id}}" else stored
+            return SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
+        if command[:2] == ["docker", "build"]:
+            with state_lock:
+                active_builds += 1
+                max_active_builds = max(max_active_builds, active_builds)
+                build_commands.append(command)
+            try:
+                time.sleep(0.05)
+                image_name = command[command.index("-t") + 1]
+                hash_label = next(
+                    arg.split("=", 1)[1]
+                    for arg in command
+                    if arg.startswith(f"{SANDBOX_HASH_LABEL}=")
+                )
+                with state_lock:
+                    built_hashes[image_name] = hash_label
+            finally:
+                with state_lock:
+                    active_builds -= 1
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
+
+    executors = [DockerExecutor.for_category(Category.CRYPTO) for _ in range(4)]
+    barrier = threading.Barrier(len(executors))
+    errors: list[BaseException] = []
+
+    def worker(ex: DockerExecutor) -> None:
+        try:
+            barrier.wait(timeout=5)
+            ex.ensure_image()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(ex,)) for ex in executors]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors
+    assert max_active_builds == 1
+    assert [cmd[cmd.index("-t") + 1] for cmd in build_commands] == [
+        "alice-sandbox:base",
+        "alice-sandbox:crypto",
+    ]
+    assert all(ex._image_ready for ex in executors)

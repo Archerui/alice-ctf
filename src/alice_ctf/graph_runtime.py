@@ -114,17 +114,29 @@ class GraphRuntime:
                 )
             with SqliteSaver.from_conn_string(str(checkpoint_path)) as saver:
                 graph = self.build(saver)
+                # Until the checkpoint is hydrated, the loop holds a fresh
+                # run ID. Never publish that placeholder over a saved snapshot.
+                if loop.resume:
+                    snapshot = graph.get_state(self.config)
+                    if not snapshot.values or "run" not in snapshot.values:
+                        return SolveResult(
+                            "recovery_blocked",
+                            loop.logger.run_dir,
+                            reason="No recoverable graph state exists for this run.",
+                        )
+                    try:
+                        loop._hydrate_state(snapshot.values["run"])
+                    except ValidationError as exc:
+                        error = exc.errors(include_input=False, include_url=False)[0]
+                        field = ".".join(map(str, error["loc"])) or "run"
+                        return SolveResult(
+                            "recovery_blocked",
+                            loop.logger.run_dir,
+                            reason=f"Invalid saved checkpoint at {field}: {error['msg']}",
+                        )
                 publish_memory = False
                 try:
                     if loop.resume:
-                        snapshot = graph.get_state(self.config)
-                        if not snapshot.values or "run" not in snapshot.values:
-                            return SolveResult(
-                                "recovery_blocked",
-                                loop.logger.run_dir,
-                                reason="No recoverable graph state exists for this run.",
-                            )
-                        loop._hydrate_state(snapshot.values["run"])
                         manifest = None
                         if (loop.logger.run_dir / "manifest.json").exists():
                             manifest = RunManifest.load(loop.logger.run_dir)
@@ -660,7 +672,7 @@ class GraphRuntime:
             guard_warnings=output.get("guard_warnings"),
         )
         state.last_observation = command_result.observation() + loop._tool_references()
-        issue = loop._detect_environment_issue(command_result)
+        issue, abort_for_environment = loop._track_environment_issue(command_result)
         candidates = loop._collect_command_candidates(
             step=candidate_step,
             command=action.command,
@@ -726,7 +738,7 @@ class GraphRuntime:
                 + "\n"
                 + loop._candidate_summary()
             )
-        if issue:
+        if abort_for_environment and issue:
             loop.environment_issue_reason = issue
             state.finish_status, state.finish_reason, state.next_node = (
                 "environment_error",
@@ -734,6 +746,17 @@ class GraphRuntime:
                 "finalize",
             )
         else:
+            if issue:
+                from .loop import MAX_CONSECUTIVE_ENVIRONMENT_ISSUES
+
+                loop.logger.log(
+                    "environment_issue_warning",
+                    step=state.step,
+                    streak=loop.environment_issue_streak,
+                    threshold=MAX_CONSECUTIVE_ENVIRONMENT_ISSUES,
+                    reason=issue,
+                )
+                state.last_observation += "\n\n" + loop._environment_issue_warning(issue)
             state.next_node = "verify"
 
     def excerpt(self, text: str) -> str:

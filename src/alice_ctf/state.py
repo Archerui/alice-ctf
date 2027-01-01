@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .artifact_store import ArtifactRef
 from .tool_protocol import ToolCall, ToolResult
@@ -76,10 +76,21 @@ class RunState(BaseModel):
     pending_messages: list[dict[str, Any]] = Field(default_factory=list)
     pending_plan: dict[str, Any] | None = None
     validation_candidates: list[str] = Field(default_factory=list)
+    environment_issue_streak: int = 0
     environment_issue_reason: str | None = None
     finish_status: str | None = None
     finish_reason: str | None = None
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_case_cache(cls, value: Any) -> Any:
+        # Early v1 checkpoints included this transient cache. Leave the graph's
+        # input untouched and keep rejecting all other unknown fields.
+        if isinstance(value, dict) and value.get("schema_version", 1) == 1 and "retrieved_cases" in value:
+            value = value.copy()
+            del value["retrieved_cases"]
+        return value
 
     def save(self, path: Path) -> None:
         """Atomically publish a JSON snapshot; never expose a half-written state."""

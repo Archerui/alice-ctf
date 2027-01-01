@@ -220,7 +220,8 @@ def offline_team(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         cli.DockerExecutor,
         "persistence_identity",
-        lambda _self: {"image_id": "cli-team-fixture", "image_context_hash": "fixture-v1"},
+        lambda ex: {"image_id": "cli-team-fixture", "image_context_hash": "fixture-v1",
+                    "network": ex.network_mode, "profile": ex.profile.name},
     )
     monkeypatch.setattr(cli.DockerExecutor, "run", lambda *_args, **_kwargs: pytest.fail("No tool was requested"))
     return tmp_path
@@ -255,12 +256,13 @@ def test_real_team_cli_resumes_interrupted_supervisor_in_original_run(offline_te
             raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "create_llm_client", lambda _config: InterruptedClient())
-    interrupted = runner.invoke(cli.app, ["s", str(offline_team), "--multi-agent"])
+    interrupted = runner.invoke(cli.app, ["s", str(offline_team), "--multi-agent", "--network", "none"])
 
     assert interrupted.exit_code == 130, interrupted.output
     assert "Resume with:" in interrupted.output
     run_dir, = (offline_team / ".alice" / "runs").iterdir()
     original_manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert original_manifest["executor_identity"]["configuration"]["network"] == "none"
 
     monkeypatch.setattr(cli, "create_llm_client", lambda _config: pytest.fail("Must remain offline"))
     response = '{"action":"finish","status":"give_up","summary":"Recovered; no independently verified candidate."}'

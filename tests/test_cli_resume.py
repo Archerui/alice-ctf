@@ -280,11 +280,14 @@ def test_already_completed_success_does_not_rewrite_artifacts(saved_run, monkeyp
     assert "--new" in result.output
 
 
-def test_cli_auto_resumes_real_checkpoint_after_interruption_without_repeating_tool(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("network", ["bridge", "none", "restricted-lab"])
+def test_cli_auto_resumes_real_checkpoint_after_interruption_without_repeating_tool(tmp_path: Path, monkeypatch, network) -> None:
     """Exercise the actual graph/manifest/ledger through unified `alice s` invocations."""
     monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli.DockerExecutor, "persistence_identity", lambda _self: {"executor": "test"})
+    monkeypatch.setattr(cli.DockerExecutor, "persistence_identity", lambda ex: {
+        "network": ex.network_mode, "profile": ex.profile.name,
+    })
     monkeypatch.setattr(cli.DockerExecutor, "run", lambda *_: pytest.fail("This fixture uses only file tools"))
 
     class InterruptedModel:
@@ -298,7 +301,7 @@ def test_cli_auto_resumes_real_checkpoint_after_interruption_without_repeating_t
 
     model = InterruptedModel()
     monkeypatch.setattr(cli, "create_llm_client", lambda _: model)
-    first = runner.invoke(cli.app, ["solve", str(tmp_path), "--planning-steps", "0"])
+    first = runner.invoke(cli.app, ["solve", str(tmp_path), "--planning-steps", "0", "--network", network])
 
     assert first.exit_code == 130, first.output
     assert "alice s" in first.output
@@ -327,7 +330,9 @@ def test_solve_starts_new_run_with_memory_when_challenge_yml_changes(tmp_path: P
     """Updating the remote address in challenge.yml causes `alice s` to start a new run cleanly."""
     monkeypatch.setenv("ALICE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli.DockerExecutor, "persistence_identity", lambda _self: {"executor": "test"})
+    monkeypatch.setattr(cli.DockerExecutor, "persistence_identity", lambda ex: {
+        "network": ex.network_mode, "profile": ex.profile.name,
+    })
     monkeypatch.setattr(cli.DockerExecutor, "run", lambda *_: pytest.fail("This fixture uses only file tools"))
 
     challenge_yml = tmp_path / "challenge.yml"
@@ -346,7 +351,7 @@ def test_solve_starts_new_run_with_memory_when_challenge_yml_changes(tmp_path: P
             raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "create_llm_client", lambda _: InterruptedModel())
-    first = runner.invoke(cli.app, ["s", "--planning-steps", "0"])
+    first = runner.invoke(cli.app, ["s", "--planning-steps", "0", "--network", "none"])
     assert first.exit_code == 130, first.output
     first_run, = (tmp_path / ".alice" / "runs").iterdir()
 
@@ -362,6 +367,7 @@ def test_solve_starts_new_run_with_memory_when_challenge_yml_changes(tmp_path: P
     run_dirs = sorted((tmp_path / ".alice" / "runs").iterdir())
     assert len(run_dirs) == 2
     new_run = next(path for path in run_dirs if path != first_run)
+    assert cli.RunManifest.load(new_run).executor_identity["configuration"]["network"] == "none"
     assert (new_run / "work" / "solve.py").read_text(encoding="utf-8") == "print('old')"
 
 
@@ -415,6 +421,7 @@ def test_solve_reuses_completed_solved_run_without_calling_model(tmp_path: Path,
 
 
 def test_solve_starts_new_run_when_previous_finished_without_flag(saved_run, monkeypatch) -> None:
+    saved_run.manifest.executor_identity = {"configuration": {"network": "restricted-lab"}}
     (saved_run.run_dir / "state.json").write_text(
         json.dumps({"phase": "finished", "next_node": "end", "status": "give_up", "flag": None}),
         encoding="utf-8",
@@ -426,6 +433,39 @@ def test_solve_starts_new_run_when_previous_finished_without_flag(saved_run, mon
     assert result.exit_code == 0, result.output
     assert "Previous run finished without a flag" in result.output
     assert saved_run.calls[0].get("resume", False) is False
+    assert saved_run.calls[0]["executor"].network_mode == "restricted-lab"
+
+
+@pytest.mark.parametrize("network", [None, "host"])
+def test_invalid_saved_network_stops_auto_resume(saved_run, network) -> None:
+    saved_run.manifest.executor_identity = {"configuration": {"network": network}}
+    result = runner.invoke(cli.app, ["s", str(saved_run.root)])
+    assert result.exit_code == 1
+    assert "--network" in result.output
+    assert saved_run.calls == []
+
+
+def test_missing_saved_network_defaults_to_offline(saved_run) -> None:
+    saved_run.manifest.executor_identity = {"configuration": {"profile": "base"}}
+    result = runner.invoke(cli.app, ["s", str(saved_run.root)])
+    assert result.exit_code == 0, result.output
+    assert saved_run.calls[0]["executor"].network_mode == "none"
+
+
+def test_invalid_manifest_requires_explicit_new_run(saved_run, monkeypatch) -> None:
+    def broken_manifest(_path):
+        raise ValueError("unreadable manifest")
+
+    monkeypatch.setattr(cli.RunManifest, "load", broken_manifest)
+    monkeypatch.setattr(cli, "create_llm_client", lambda _: object())
+    blocked = runner.invoke(cli.app, ["s", str(saved_run.root)])
+    assert blocked.exit_code == 1
+    assert "unreadable manifest" in blocked.output
+    assert saved_run.calls == []
+
+    fresh = runner.invoke(cli.app, ["s", str(saved_run.root), "--new", "--network", "none"])
+    assert fresh.exit_code == 0, fresh.output
+    assert saved_run.calls[0]["executor"].network_mode == "none"
 
 
 def test_solve_stops_on_recovery_blocked_unless_new_flag_passed(saved_run, monkeypatch) -> None:

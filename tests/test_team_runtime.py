@@ -631,3 +631,33 @@ def test_finished_parent_resume_rechecks_child_evidence_without_running_agents(t
 def test_worker_limit_is_validated_before_start(tmp_path, workers):
     with pytest.raises(ValueError, match="worker|between|1.*4"):
         make_loop(tmp_path, ScriptedModel(), lambda role, task_id: ScriptedModel(), workers=workers)
+
+
+def test_worker_executor_preserves_parent_sandbox_profile_and_enforces_network(tmp_path):
+    from alice_ctf.executor import DockerExecutor
+    from alice_ctf.schema import Category
+
+    parent_executor = DockerExecutor.for_category(Category.CRYPTO, network_mode="restricted-lab")
+    loop = TeamLoop(
+        challenge=Challenge(name="team-crypto", category=Category.CRYPTO, limits=Limits(max_steps=4)),
+        challenge_dir=tmp_path,
+        llm=ScriptedModel(),
+        executor=parent_executor,
+        planning_steps=0,
+        workers=2,
+    )
+
+    local_worker = loop._new_worker_executor("none")
+    remote_worker = loop._new_worker_executor("exclusive")
+
+    assert local_worker.profile == parent_executor.profile
+    assert local_worker.profile.name == "crypto"
+    assert local_worker.profile.memory == "2g"
+    assert local_worker.image_name == "alice-sandbox:crypto"
+    assert local_worker.network_mode == "none"
+
+    assert remote_worker.profile == parent_executor.profile
+    assert remote_worker.profile.name == "crypto"
+    assert remote_worker.profile.memory == "2g"
+    assert remote_worker.image_name == "alice-sandbox:crypto"
+    assert remote_worker.network_mode == "restricted-lab"

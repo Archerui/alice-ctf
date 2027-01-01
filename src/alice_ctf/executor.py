@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from importlib import resources
@@ -25,6 +26,7 @@ MANAGED_CONTAINER_LABEL = "alice.managed=true"
 BUILD_CACHE_PRUNE_UNTIL = "24h"
 LOGGER = logging.getLogger(__name__)
 _CUSTOM_NETWORK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+_IMAGE_BUILD_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -301,10 +303,13 @@ class DockerExecutor:
         if self._image_ready:
             return
         self.ensure_available()
-        _reap_stale_managed_containers()
-        with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
-            self._ensure_profile_image(sandbox_dir, self.profile, self.image_name)
-        self._image_ready = True
+        with _IMAGE_BUILD_LOCK:
+            if self._image_ready:
+                return
+            _reap_stale_managed_containers()
+            with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
+                self._ensure_profile_image(sandbox_dir, self.profile, self.image_name)
+            self._image_ready = True
 
     def run(
         self,
