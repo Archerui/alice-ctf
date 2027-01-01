@@ -53,7 +53,7 @@ def user_payload(messages):
     return json.loads(text[text.index("{"):])
 
 
-def test_discover_load_resource_and_case_survive_history_and_resume(tmp_path):
+def test_discover_load_resource_survives_history_and_resume(tmp_path):
     (tmp_path / "cipher.txt").write_text("early RSA evidence: n = 77")
 
     def record_fact(_messages):
@@ -72,17 +72,17 @@ def test_discover_load_resource_and_case_survive_history_and_resume(tmp_path):
         tool("search_skills", query="RSA FactorDB"),
         tool("load_skill", skill_id="rsa-factorization"),
         tool("load_skill", skill_id="rsa-factorization", resource="references/checklist.md"),
-        tool("search_cases", query="RSA FactorDB"),
-        tool("read_case", case_id="rsa-known-factor-decryption"),
+        tool("list_files"),
+        tool("list_files"),
         tool("list_files"), KeyboardInterrupt(),
     )
     loop = make_loop(tmp_path, model)
     with pytest.raises(KeyboardInterrupt):
         loop.run()
     initial = user_payload(model.messages[0])
-    assert len(initial["available_tools"]) == 12
+    assert len(initial["available_tools"]) == 10
     assert len(initial["skill_catalog"]) == len(loop.knowledge.catalog())
-    assert len(initial["skill_catalog"]) >= 13
+    assert len(initial["skill_catalog"]) >= 18
     assert any(item["id"] == "rsa-factorization" for item in initial["skill_catalog"])
     assert all("body" not in item for item in initial["skill_catalog"])
     assert initial["structured_context"]["active_skills"] == []
@@ -95,20 +95,14 @@ def test_discover_load_resource_and_case_survive_history_and_resume(tmp_path):
     rejected = next(item for item in context["failed_attempts"] if item["status"] == "rejected")
     assert rejected["revisions"][0]["text"] == "Single-byte XOR may work"
     assert len(context["active_skills"]) == 2
-    assert [item["id"] for item in context["retrieved_cases"]] == ["rsa-known-factor-decryption"]
-    case = context["retrieved_cases"][0]
-    assert case["status"] == "unverified"
-    assert case["source"]["sha256"]
     resumed_model = Model(tool("list_files"), FINISH)
     resumed = make_loop(tmp_path, resumed_model, resume=loop.logger.run_dir)
     def forbidden(*_args, **_kwargs):
         raise AssertionError("Loaded knowledge must come from the checkpoint")
     resumed.knowledge.load_skill = forbidden
-    resumed.knowledge.read_case = forbidden
     resumed.knowledge.catalog = forbidden
     assert resumed.run().status == "done"
     assert resumed.state.active_skills == loop.state.active_skills
-    assert resumed.state.retrieved_cases == loop.state.retrieved_cases
     assert "RSA modulus is 77" in resumed_model.messages[0][-1]["content"]
     published = json.loads((loop.logger.run_dir / "memory.json").read_text())
     assert published["items"] == resumed.state.memory_items
@@ -196,7 +190,7 @@ def test_rejected_self_verification_and_unknown_evidence_do_not_enter_memory(tmp
     assert all(item["status"] == "failed" for item in loop.state.memory_items)
 
 
-def test_success_exports_unverified_draft_outside_searchable_library(tmp_path):
+def test_success_does_not_emit_case_draft(tmp_path):
     (tmp_path / "answer.txt").write_text("flag{fixture_value}")
     loop = make_loop(tmp_path, Model(
         tool("read_file", path="answer.txt"),
@@ -204,16 +198,7 @@ def test_success_exports_unverified_draft_outside_searchable_library(tmp_path):
         '{"verdict":"trusted","confidence":99,"rationale":"Fake validation","risk":""}',
     ))
     assert loop.run().status == "success"
-    draft = json.loads((loop.logger.run_dir / "case_draft.yaml").read_text())
-    assert draft["status"] == "draft"
-    assert draft["verification"]["status"] == "requires_review"
-    assert draft["memory"][0]["evidence"][0]["call_id"] == draft["tool_history"][0]["call_id"]
-    assert loop.knowledge.search_cases(draft["id"]) == []
-    draft_path = loop.logger.run_dir / "case_draft.yaml"
-    draft_path.write_text("Reviewer edits must be preserved\n")
-    resumed = make_loop(tmp_path, Model(), resume=loop.logger.run_dir)
-    assert resumed.run().status == "success"
-    assert draft_path.read_text() == "Reviewer edits must be preserved\n"
+    assert not (loop.logger.run_dir / "case_draft.yaml").exists()
 
 
 def test_planning_uses_same_memory_and_progressive_skills(tmp_path):
@@ -228,20 +213,20 @@ def test_planning_uses_same_memory_and_progressive_skills(tmp_path):
     assert user_payload(loop.llm.messages[-1])["structured_context"]["plan"]["chosen_strategy"] == "RSA triage"
 
 
-def test_search_cases_does_not_pollute_retrieved_cases(tmp_path):
+def test_search_skills_does_not_pollute_active_skills(tmp_path):
     model = Model(
-        tool("search_cases", query="RSA delta ACK"),
+        tool("search_skills", query="RSA delta ACK"),
         tool("list_files"),
-        tool("read_case", case_id="rsa-known-factor-decryption"),
+        tool("load_skill", skill_id="rsa-factorization"),
         FINISH,
     )
     loop = make_loop(tmp_path, model)
     assert loop.run().status == "done"
     assert len(loop.state.knowledge_queries) == 1
-    assert loop.state.knowledge_queries[0]["tool"] == "search_cases"
+    assert loop.state.knowledge_queries[0]["tool"] == "search_skills"
     assert len(loop.state.knowledge_queries[0]["results"]) >= 2
     after_search = user_payload(model.messages[1])["structured_context"]
-    assert after_search["retrieved_cases"] == []
-    after_read = user_payload(model.messages[3])["structured_context"]
-    assert [item["id"] for item in after_read["retrieved_cases"]] == ["rsa-known-factor-decryption"]
-    assert after_read["retrieved_cases"][0]["solution_steps"]
+    assert after_search["active_skills"] == []
+    after_load = user_payload(model.messages[3])["structured_context"]
+    assert [item["id"] for item in after_load["active_skills"]] == ["rsa-factorization"]
+    assert after_load["active_skills"][0]["body"]

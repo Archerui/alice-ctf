@@ -420,8 +420,8 @@ def structured_memory_policy(language: Language) -> str:
             "read_artifact 只能读取当前运行产物；旧 source_run_id 的证据需要当前运行重新验证，"
             "原始内容仍可由用户在源运行目录查看。"
             "用 record_memory 保存关键结论和证据 ID，用 revise_memory 记录否定或修订，不要丢弃失败历史。"
-            "skill_catalog 只有简介；用 search_skills/load_skill 按需加载正文，再按当前子问题检索 search_cases/read_case。"
-            "案例仅供方法参考，历史 flag、端点和参数都不能直接作为当前题答案。"
+            "skill_catalog 只有简介；按当前子问题用 search_skills/load_skill 按需加载 Skill 正文和 references/ 方法手册。"
+            "Skill 仅供通用方法参考，具体前提、参数和公式必须以当前题面和工具输出为准。"
         )
     return (
         "Structured memory preserves evidence sources, hypotheses and failed attempts. "
@@ -430,9 +430,9 @@ def structured_memory_policy(language: Language) -> str:
         "read_artifact reads current-run artifacts only; imported source_run_id evidence requires fresh checks "
         "in this run, while humans can inspect the original source run directory. Use record_memory for key conclusions "
         "with evidence IDs and revise_memory for revisions/rejections without erasing failed attempts. "
-        "skill_catalog contains descriptions only; use search_skills/load_skill for relevant full instructions "
-        "and search_cases/read_case for the current subproblem. Historical flags, endpoints and parameters "
-        "are method references, never current answers."
+        "skill_catalog contains descriptions only; use search_skills/load_skill to load relevant workflows "
+        "and on-demand references/ guides for the current subproblem. Skills provide general methods only; "
+        "verify every prerequisite and formula against the current challenge."
     )
 
 

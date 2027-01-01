@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -37,31 +38,11 @@ def write_skill(library: Path, name: str = "crypto", **overrides) -> Path:
     return path
 
 
-def write_case(library: Path, **overrides) -> Path:
-    data = {
-        "id": "rsa-method", "title": "RSA known-factor method", "category": "crypto",
-        "kind": "method_example", "status": "unverified", "summary": "从已知因子恢复 RSA 明文的流程示例。",
-        "observed_features": ["n, e and c are available"], "prerequisites": ["Known factor p"],
-        "key_insight": "Derive private exponent from the factors.",
-        "solution_steps": ["Compute phi", "Decrypt", "Check encryption of recovered plaintext"],
-        "failed_attempts": [], "verification": {"status": "unverified", "method": "Re-encryption check required"},
-        "skill_ids": ["crypto"], "keywords": ["RSA", "已知因子"], "version": 1,
-        "source": {"path": "prompts/skills/crypto.md", "section": "RSA checklist", "start_line": 25,
-                   "end_line": 70, "sha256": "a" * 64},
-    }
-    data.update(overrides)
-    path = library / "cases" / "rsa-method.yml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return path
-
-
 @pytest.fixture
 def knowledge(tmp_path: Path) -> tuple[KnowledgeStore, Path]:
     library = tmp_path / "library"
     write_skill(library)
     write_skill(library, "web")
-    write_case(library)
     store = KnowledgeStore(tmp_path / "run" / "knowledge.sqlite", library)
     store.catalog()
     return store, library
@@ -114,18 +95,6 @@ def test_multiple_terms_are_or_matched_and_categories_filter(knowledge) -> None:
     assert {result["id"] for result in store.search_skills("RSA HTTP")} == {"crypto", "web"}
 
 
-def test_search_returns_only_summaries_and_case_status_is_explicit(knowledge) -> None:
-    store, _ = knowledge
-    result = store.search_cases("已知因子 RSA")[0]
-    assert result["case_kind"] == "method_example"
-    assert result["status"] == "unverified"
-    assert "solution_steps" not in result
-    full = store.read_case(result["id"])
-    assert full["verification"]["status"] == "unverified"
-    assert full["solution_steps"]
-    assert full["source"]["origin"]["path"] == "prompts/skills/crypto.md"
-
-
 def test_progressive_loading_of_skill_and_whitelisted_resource(knowledge) -> None:
     store, library = knowledge
     skill = store.load_skill("crypto")
@@ -155,8 +124,8 @@ def test_reopening_reuses_index_and_deletion_removes_documents(knowledge) -> Non
     before = store.index_path.read_bytes()
     reopened = KnowledgeStore(store.index_path, library)
     assert reopened.index_path.read_bytes() == before
-    (library / "cases" / "rsa-method.yml").unlink()
-    assert reopened.search_cases("RSA") == []
+    shutil.rmtree(library / "skills" / "web")
+    assert reopened.search_skills("HTTP") == []
     assert reopened.search_skills("RSA")
 
 
@@ -164,7 +133,6 @@ def test_reopening_reuses_index_and_deletion_removes_documents(knowledge) -> Non
 def test_empty_or_nonlexical_query_returns_no_results(knowledge, query: str) -> None:
     store, _ = knowledge
     assert store.search_skills(query) == []
-    assert store.search_cases(query) == []
 
 
 def test_query_syntax_cannot_execute_sql_or_fts_operators(knowledge) -> None:
@@ -188,16 +156,12 @@ def test_ids_cannot_be_used_as_paths(knowledge, identifier: str) -> None:
     store, _ = knowledge
     with pytest.raises(ValueError, match="Invalid"):
         store.load_skill(identifier)
-    with pytest.raises(ValueError, match="Invalid"):
-        store.read_case(identifier)
 
 
 def test_unknown_ids_have_clear_errors(knowledge) -> None:
     store, _ = knowledge
     with pytest.raises(KeyError, match="Unknown skill ID"):
         store.load_skill("absent")
-    with pytest.raises(KeyError, match="Unknown case ID"):
-        store.read_case("absent")
 
 
 @pytest.mark.parametrize("resource", ["../SKILL.md", "/etc/passwd", "references/../../x", "references\\x", "./SKILL.md", "SKILL.md"])
@@ -230,18 +194,11 @@ def test_symlinked_resource_cannot_read_outside_library(knowledge, tmp_path: Pat
 
 def test_invalid_replacement_does_not_destroy_existing_index(knowledge) -> None:
     store, library = knowledge
-    write_case(library, status="verified")
-    with pytest.raises(ValueError, match="must remain unverified"):
-        store.search_cases("RSA")
+    write_skill(library, "crypto", description="")
+    with pytest.raises(ValueError, match="non-empty text"):
+        store.search_skills("RSA")
     with sqlite3.connect(store.index_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 3
-
-
-def test_method_example_cannot_claim_verified_evidence(knowledge) -> None:
-    store, library = knowledge
-    write_case(library, verification={"status": "verified"})
-    with pytest.raises(ValueError, match="cannot claim verified"):
-        store.read_case("rsa-method")
+        assert connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 2
 
 
 def test_tokenization_keeps_code_identifiers_and_normalizes_full_width_text() -> None:
@@ -260,18 +217,18 @@ def test_standard_skill_metadata_json_strings_are_decoded(knowledge) -> None:
     assert store.search_skills("密码学")[0]["id"] == "crypto"
 
 
-@pytest.mark.parametrize("query,skill_id,case_id", [
-    ("RSA FactorDB", "rsa-factorization", "rsa-known-factor-decryption"),
-    ("delta integral", "reduced-aes-integral", "reduced-aes-delta-set"),
-    ("ACK transcript", "protocol-transcript", "async-protocol-transcript"),
+@pytest.mark.parametrize("query,skill_id", [
+    ("RSA FactorDB", "rsa-factorization"),
+    ("delta integral", "reduced-aes-integral"),
+    ("ACK transcript", "protocol-transcript"),
+    ("Polynonce Schnorr ROS CSIDH", "ecc-and-signatures"),
+    ("GCM nonce reuse Keccak cube", "symmetric-and-algebraic-crypto"),
+    ("Kannan BKZ Coppersmith flatter", "lattice-cryptanalysis"),
+    ("SHA-256 fault carry automaton", "noncrypto-hash-cryptanalysis"),
 ])
-def test_packaged_methods_are_searchable_and_loadable(tmp_path: Path, query: str, skill_id: str, case_id: str) -> None:
+def test_packaged_methods_are_searchable_and_loadable(tmp_path: Path, query: str, skill_id: str) -> None:
     store = KnowledgeStore(tmp_path / "knowledge.sqlite")
     assert store.search_skills(query)[0]["id"] == skill_id
-    assert store.search_cases(query)[0]["id"] == case_id
     skill = store.load_skill(skill_id)
-    assert store.load_skill(skill_id, skill["resources"][0])["content"]
-    case = store.read_case(case_id)
-    assert case["case_kind"] == "method_example"
-    assert case["status"] == "unverified"
-    assert skill_id in case["skill_ids"]
+    for resource in skill["resources"]:
+        assert store.load_skill(skill_id, resource)["content"]

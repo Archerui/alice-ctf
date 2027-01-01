@@ -33,13 +33,11 @@ def test_context_distinguishes_stale_memory_and_loaded_knowledge() -> None:
     old.status = "stale"
     memory.apply_item(old)
     skills = [{"id": "crypto-triage", "body": "Inspect public parameters"}]
-    cases = [{"id": "known-pattern", "source": "crypto.md", "key_insight": "Check gcd"}]
-    context = ContextBuilder().build(challenge=Challenge(name="task"), memory=memory, active_skills=skills, retrieved_cases=cases)
+    context = ContextBuilder().build(challenge=Challenge(name="task"), memory=memory, active_skills=skills)
     assert context["key_facts"] == []
     assert context["stale_memory"][0]["text"] == "http://old.example/banner"
     assert context["active_skills"] == skills
-    assert context["retrieved_cases"] == cases
-    assert "not current answers" in context["evidence_policy"]
+    assert "method references" in context["evidence_policy"]
 
 
 def test_chinese_query_can_retrieve_old_failed_attempt() -> None:

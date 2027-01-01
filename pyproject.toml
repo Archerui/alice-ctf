@@ -40,7 +40,6 @@ alice_ctf = [
   "knowledge/README.md",
   "knowledge/skills/*/SKILL.md",
   "knowledge/skills/*/references/*.md",
-  "knowledge/cases/*.yml",
   "sandbox/Dockerfile*",
   "sandbox/rsa_factordb.py",
 ]

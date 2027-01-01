@@ -213,9 +213,9 @@ and output. Team workers keep their own logs and workspaces under
 `agents/<task-id>/run/`. Keep the whole run directory for recovery:
 `state.json` alone is not sufficient.
 
-## Memory, Skills, and Cases
+## Memory and Skills
 
-Memory and local Skill/Case retrieval are enabled automatically. Read
+Memory and local Skill retrieval are enabled automatically. Read
 `alice-notes.md` in the challenge directory for exported notes. Later
 single-agent runs reuse matching task memory; changed remote settings mark
 remote-dependent observations stale. Recheck remote facts after service resets,
@@ -224,11 +224,10 @@ which cannot be detected from an unchanged address.
 Team workers keep private memory. Resuming the parent restores it, but a new
 team run does not automatically reuse earlier workers' private memory.
 
-Skills provide reusable workflows; Cases provide method examples, not answers
-to the current challenge. See the [knowledge library guide](src/alice_ctf/knowledge/README.md)
-to add or maintain either. Successful runs emit `case_draft.yaml` in the run
-directory for manual review; drafts are not automatically published as verified
-Cases.
+Skills provide reusable workflows and on-demand `references/` method guides, not
+answers to the current challenge. See the
+[knowledge library guide](src/alice_ctf/knowledge/README.md) to add or maintain
+Skills.
 
 ## Durable Execution and Resume
 

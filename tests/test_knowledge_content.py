@@ -16,15 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "alice_ctf"
 LIBRARY = PACKAGE / "knowledge"
 SKILLS = LIBRARY / "skills"
-CASES = LIBRARY / "cases"
 MIGRATED_SKILL_IDS = {
     "general", "unknown", "crypto", "web", "pwn", "rev", "forensics", "misc",
     "rsa-factorization", "prng-analysis", "reduced-aes-integral",
     "protocol-transcript", "web-session",
-}
-MIGRATED_CASE_IDS = {
-    "rsa-known-factor-decryption", "reduced-aes-delta-set",
-    "async-protocol-transcript",
 }
 
 
@@ -32,17 +27,7 @@ def discover_skill_ids() -> list[str]:
     return sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md"))
 
 
-def discover_case_paths() -> dict[str, Path]:
-    paths: dict[str, Path] = {}
-    for path in sorted((*CASES.glob("*.yml"), *CASES.glob("*.yaml"))):
-        assert path.stem not in paths, f"Duplicate case ID across extensions: {path.stem}"
-        paths[path.stem] = path
-    return paths
-
-
 ALL_SKILL_IDS = set(discover_skill_ids())
-ALL_CASE_PATHS = discover_case_paths()
-ALL_CASE_IDS = set(ALL_CASE_PATHS)
 
 
 def read_skill(skill_id: str) -> tuple[dict, str]:
@@ -68,11 +53,7 @@ def test_library_inventory_and_original_sources() -> None:
     skill_dirs = {p.name for p in SKILLS.iterdir() if p.is_dir() and not p.name.startswith(".")}
     assert ALL_SKILL_IDS == skill_dirs
     assert MIGRATED_SKILL_IDS <= ALL_SKILL_IDS
-
-    case_files = [p for p in CASES.iterdir() if p.is_file() and not p.name.startswith(".")]
-    assert all(p.suffix in {".yml", ".yaml"} for p in case_files)
-    assert ALL_CASE_IDS == {p.stem for p in case_files}
-    assert MIGRATED_CASE_IDS <= ALL_CASE_IDS
+    assert not (LIBRARY / "cases").exists()
 
     origins = {
         json.loads(read_skill(skill_id)[0]["metadata"]["source"])["path"]
@@ -125,31 +106,6 @@ def test_skill_metadata_provenance_and_resources(skill_id: str) -> None:
         assert "## Prerequisites" in body
         assert "## Workflow" in body
         assert "## Verification" in body
-
-
-@pytest.mark.parametrize("case_id", sorted(ALL_CASE_IDS))
-def test_method_examples_structure_and_verification(case_id: str) -> None:
-    case = yaml.safe_load(ALL_CASE_PATHS[case_id].read_text(encoding="utf-8"))
-    assert case["id"] == case_id
-    assert case["kind"] == "method_example"
-    assert case["status"] == case["verification"]["status"] == "unverified"
-    assert case["version"] == 1
-    for field in ("summary", "keywords", "observed_features", "prerequisites", "key_insight", "solution_steps"):
-        assert case[field]
-    assert case["verification"]["evidence"] == []
-    assert case["artifact_refs"] == []
-    assert not ({"flag", "recovered_key", "secret", "run_id"} & case.keys())
-    assert case["skill_ids"] and set(case["skill_ids"]) <= ALL_SKILL_IDS
-
-    if case_id in MIGRATED_CASE_IDS:
-        assert "has not been executed" in case["verification"]["method"]
-        assert case["failed_attempts"] == []
-        assert set(case["skill_ids"]) <= MIGRATED_SKILL_IDS
-        assert_source(case["source"])
-    else:
-        assert isinstance(case["source"], dict)
-        assert case["source"].get("type")
-        assert case["source"].get("reference")
 
 
 def test_incompatible_background_and_fake_flag_examples_not_migrated() -> None:

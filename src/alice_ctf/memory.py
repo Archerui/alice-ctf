@@ -245,7 +245,7 @@ class MemoryManager:
     def observe(self, call: ToolCall, result: ToolResult, *, step: int = 0) -> MemoryItem | None:
         if call.run_id != self.run_id or result.call_id != call.call_id:
             raise ValueError("Tool observation does not belong to this run/call")
-        if result.status == "success" and call.name in {"record_memory", "revise_memory", "search_skills", "load_skill", "search_cases", "read_case"}:
+        if result.status == "success" and call.name in {"record_memory", "revise_memory", "search_skills", "load_skill"}:
             return None
         self.known_calls.add(call.call_id)
         for ref in result.artifacts:

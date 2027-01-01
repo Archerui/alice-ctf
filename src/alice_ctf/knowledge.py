@@ -1,8 +1,8 @@
-"""Local, source-addressable retrieval for packaged skills and method cases.
+"""Local, source-addressable retrieval for packaged skills and references.
 
-The SQLite file is a disposable per-run index. Markdown/YAML remain the source
-of truth; changing their bytes invalidates the index. This module never calls a
-model or imports successful runs into the curated library.
+The SQLite file is a disposable per-run index. Skill Markdown files remain the
+source of truth; changing their bytes invalidates the index. This module never
+calls a model or imports successful runs into the curated library.
 """
 
 from __future__ import annotations
@@ -137,13 +137,9 @@ class KnowledgeStore:
         return path.read_bytes().decode("utf-8")
 
     def _files(self) -> list[tuple[str, str]]:
-        paths = sorted(set(self.library_dir.glob("skills/*/SKILL.md"))
-                       | set(self.library_dir.glob("cases/*.yml"))
-                       | set(self.library_dir.glob("cases/*.yaml")))
+        paths = sorted(self.library_dir.glob("skills/*/SKILL.md"))
         files = {path.relative_to(self.library_dir).as_posix(): self._read(path) for path in paths}
         for filename, text in list(files.items()):
-            if not filename.startswith("skills/"):
-                continue
             lines = text.splitlines()
             if not lines or lines[0].strip() != "---":
                 raise ValueError(f"Skill {filename} requires YAML frontmatter")
@@ -163,63 +159,41 @@ class KnowledgeStore:
         return sorted(files.items())
 
     def _parse(self, filename: str, text: str) -> dict[str, Any]:
-        if filename.startswith("skills/"):
-            lines = text.splitlines()
-            if not lines or lines[0].strip() != "---":
-                raise ValueError(f"Skill {filename} requires YAML frontmatter")
-            try:
-                end = next(i for i, line in enumerate(lines[1:], 1) if line.strip() == "---")
-            except StopIteration as exc:
-                raise ValueError(f"Skill {filename} has unclosed frontmatter") from exc
-            data = _mapping(yaml.safe_load("\n".join(lines[1:end])), "Skill frontmatter")
-            identifier = _identifier(_required_text(data, "name"), "skill ID")
-            if identifier != PurePosixPath(filename).parent.name:
-                raise ValueError("Skill name must match its directory")
-            metadata = _skill_metadata(data.get("metadata", {}))
-            description = _required_text(data, "description")
-            category = metadata.get("category", "unknown")
-            keywords = metadata.get("keywords", [])
-            resources = metadata.get("resources", [])
-            if not isinstance(resources, list) or any(not isinstance(item, str) for item in resources):
-                raise ValueError("Skill metadata.resources must be a list of relative paths")
-            for resource in resources:
-                self._resource_path(identifier, resource)
-            body = "\n".join(lines[end + 1:]).strip()
-            payload = {"id": identifier, "kind": "skill", "name": identifier,
-                       "title": data.get("title", identifier), "description": description,
-                       "summary": description, "category": category, "metadata": metadata,
-                       "resources": resources, "body": body, "version": metadata.get("version", 1),
-                       "source": {"file": filename, "section": "Skill", "start_line": 1,
-                                  "end_line": len(lines), "origin": metadata.get("source"),
-                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}}
-            sections = _sections("\n".join(lines[end + 1:]), first_line=end + 2)
-            for resource in resources:
-                path = self._resource_path(identifier, resource)
-                resource_text = self._read(path)
-                resource_hash = hashlib.sha256(resource_text.encode()).hexdigest()
-                sections.extend({**section, "file": path.relative_to(self.library_dir).as_posix(),
-                                 "sha256": resource_hash} for section in _sections(resource_text))
-        else:
-            data = _mapping(yaml.safe_load(text), "Case")
-            identifier = _identifier(_required_text(data, "id"), "case ID")
-            if identifier != PurePosixPath(filename).stem:
-                raise ValueError("Case ID must match its filename")
-            title = _required_text(data, "title")
-            summary = _required_text(data, "summary")
-            kind = _required_text(data, "kind")
-            status = _required_text(data, "status")
-            if kind == "method_example" and status != "unverified":
-                raise ValueError("Method examples must remain unverified")
-            verification = _mapping(data.get("verification", {}), "Case verification")
-            if kind == "method_example" and verification.get("status", "unverified") != "unverified":
-                raise ValueError("Method examples cannot claim verified evidence")
-            category = data.get("category", "unknown")
-            keywords = data.get("keywords", [])
-            payload = {**data, "case_kind": kind, "kind": "case", "name": identifier,
-                       "description": summary, "version": data.get("version", 1), "source": {"file": filename,
-                           "section": "Case", "start_line": 1, "end_line": len(text.splitlines()),
-                           "origin": data.get("source"), "sha256": hashlib.sha256(text.encode()).hexdigest()}}
-            sections = _sections(text)
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "---":
+            raise ValueError(f"Skill {filename} requires YAML frontmatter")
+        try:
+            end = next(i for i, line in enumerate(lines[1:], 1) if line.strip() == "---")
+        except StopIteration as exc:
+            raise ValueError(f"Skill {filename} has unclosed frontmatter") from exc
+        data = _mapping(yaml.safe_load("\n".join(lines[1:end])), "Skill frontmatter")
+        identifier = _identifier(_required_text(data, "name"), "skill ID")
+        if identifier != PurePosixPath(filename).parent.name:
+            raise ValueError("Skill name must match its directory")
+        metadata = _skill_metadata(data.get("metadata", {}))
+        description = _required_text(data, "description")
+        category = metadata.get("category", "unknown")
+        keywords = metadata.get("keywords", [])
+        resources = metadata.get("resources", [])
+        if not isinstance(resources, list) or any(not isinstance(item, str) for item in resources):
+            raise ValueError("Skill metadata.resources must be a list of relative paths")
+        for resource in resources:
+            self._resource_path(identifier, resource)
+        body = "\n".join(lines[end + 1:]).strip()
+        payload = {"id": identifier, "kind": "skill", "name": identifier,
+                   "title": data.get("title", identifier), "description": description,
+                   "summary": description, "category": category, "metadata": metadata,
+                   "resources": resources, "body": body, "version": metadata.get("version", 1),
+                   "source": {"file": filename, "section": "Skill", "start_line": 1,
+                              "end_line": len(lines), "origin": metadata.get("source"),
+                              "sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        sections = _sections("\n".join(lines[end + 1:]), first_line=end + 2)
+        for resource in resources:
+            path = self._resource_path(identifier, resource)
+            resource_text = self._read(path)
+            resource_hash = hashlib.sha256(resource_text.encode()).hexdigest()
+            sections.extend({**section, "file": path.relative_to(self.library_dir).as_posix(),
+                             "sha256": resource_hash} for section in _sections(resource_text))
         if not isinstance(category, str) or len(category) > 80:
             raise ValueError("Knowledge category must be text of at most 80 characters")
         if not isinstance(keywords, list) or any(not isinstance(item, str) for item in keywords):
@@ -258,8 +232,7 @@ class KnowledgeStore:
                 return
             # Parse before replacing anything, preserving a usable old index on malformed input.
             documents = [self._parse(filename, text) for filename, text in files
-                         if filename.startswith("cases/")
-                         or (len(PurePosixPath(filename).parts) == 3 and filename.endswith("/SKILL.md"))]
+                         if len(PurePosixPath(filename).parts) == 3 and filename.endswith("/SKILL.md")]
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("DROP TABLE IF EXISTS documents")
             connection.execute("DROP TABLE IF EXISTS chunks")
@@ -289,7 +262,7 @@ class KnowledgeStore:
 
     @staticmethod
     def _brief(payload: dict[str, Any]) -> dict[str, Any]:
-        fields = ("id", "kind", "name", "title", "category", "description", "summary", "case_kind", "status", "version", "source")
+        fields = ("id", "kind", "name", "title", "category", "description", "summary", "version", "source")
         return {key: payload[key] for key in fields if key in payload}
 
     def catalog(self) -> list[dict[str, Any]]:
@@ -347,9 +320,6 @@ class KnowledgeStore:
     def search_skills(self, query: str, category: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
         return self._search("skill", query, category, limit)
 
-    def search_cases(self, query: str, category: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
-        return self._search("case", query, category, limit)
-
     def _load(self, kind: str, identifier: str) -> dict[str, Any]:
         _identifier(identifier, f"{kind} ID")
         self._ensure_index()
@@ -380,7 +350,3 @@ class KnowledgeStore:
                            "section": "Resource", "start_line": 1, "end_line": len(content.splitlines()),
                            "origin": payload["source"].get("origin"),
                            "sha256": hashlib.sha256(content.encode()).hexdigest()}}
-
-    def read_case(self, case_id: str) -> dict[str, Any]:
-        """Load the full record, including explicit case_kind and evidence status."""
-        return self._load("case", case_id)

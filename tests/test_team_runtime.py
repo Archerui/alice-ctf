@@ -196,11 +196,7 @@ def test_split_parallel_isolated_files_merge_and_independent_verification(tmp_pa
         executor, resume_from=loop.logger.run_dir,
     )
     assert damaged.run().status == "recovery_blocked"
-    draft = json.loads((loop.logger.run_dir / "case_draft.yaml").read_text())
-    assert draft["verification"]["status"] == "requires_review"
-    assert draft["team"]["worker_results"] == loop.state.team_results
-    assert draft["team"]["verification_results"] == loop.state.team_verifications
-    assert draft["team"]["verification_subjects"] == loop.state.team_verification_subjects
+    assert not (loop.logger.run_dir / "case_draft.yaml").exists()
 
 
 def test_failed_branch_keeps_other_result_and_can_be_reassigned(tmp_path):

@@ -42,7 +42,7 @@ class TeamArtifactRef(TeamModel):
 
 DEFAULT_WORKER_TOOLS = (
     "run_command", "list_files", "read_file", "write_file", "search_files",
-    "read_artifact", "search_skills", "load_skill", "search_cases", "read_case",
+    "read_artifact", "search_skills", "load_skill",
     "record_memory", "revise_memory",
 )
 

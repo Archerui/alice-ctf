@@ -74,7 +74,6 @@ def build_context(loop: AgentLoop) -> dict[str, Any]:
     return ContextBuilder().build(
         challenge=loop.challenge, plan=loop.current_plan, memory=memory_manager(loop),
         active_skills=list(loop.state.active_skills.values()),
-        retrieved_cases=loop.state.retrieved_cases,
         history=loop.state.history, last_observation=loop.state.last_observation,
     )
 
@@ -96,11 +95,7 @@ def observe_tool(loop: AgentLoop) -> None:
             payload = result.output["skill"]
             key = payload["id"] + (":" + payload["resource"] if payload.get("resource") else "")
             state.active_skills[key] = payload
-        elif call.name == "read_case":
-            payload = result.output["case"]
-            state.retrieved_cases = [item for item in state.retrieved_cases if item["id"] != payload["id"]]
-            state.retrieved_cases.append(payload)
-        elif call.name in {"search_skills", "search_cases"}:
+        elif call.name == "search_skills":
             state.knowledge_queries.append({
                 "call_id": call.call_id, "tool": call.name,
                 "query": call.arguments, "results": result.output["results"],
@@ -141,40 +136,3 @@ def export_committed_memory(loop: AgentLoop, payload: dict[str, Any]) -> None:
     })
     MemoryArchive(loop.challenge_dir / ".alice" / "memory.json").merge(state.memory_items)
     loop.notebook.sync_memory(state.memory_items)
-    if state.flag and state.phase == "finished":
-        export_case_draft(loop.logger.run_dir, state)
-
-
-def export_case_draft(run_dir: Path, state: RunState) -> None:
-    """Prepare review material without publishing a model-verified case."""
-    if (run_dir / "case_draft.yaml").exists():
-        # Resuming a completed run must not erase a user's review edits.
-        return
-    # JSON is also YAML; use JSON here so publication shares the atomic writer.
-    draft = {
-        "schema_version": 1, "id": "draft-" + state.run_id,
-        "title": state.challenge.get("name"), "kind": "run_draft", "status": "draft",
-        "category": state.challenge.get("category"), "run_id": state.run_id,
-        "summary": (state.plan or {}).get("summary", "Review the run evidence before publishing this case."),
-        "plan": state.plan, "memory": state.memory_items,
-        "tool_history": [record.model_dump(mode="json") for record in state.tool_history],
-        "artifact_refs": [ref.model_dump(mode="json") for ref in state.artifacts.values()],
-        "skill_ids": sorted({item["id"] for item in state.active_skills.values()}),
-        "verification": {"status": "requires_review", "run_status": state.status,
-                         "note": "Solver accepted a candidate; this is not independent verification. "
-                                 "Review evidence and reproduce before manual library import."},
-    }
-    if state.team_config is not None:
-        draft["team"] = {
-            "tasks": state.team_tasks, "worker_results": state.team_results,
-            "verification_results": state.team_verifications,
-            "verification_subjects": state.team_verification_subjects,
-            "shared_facts": state.team_shared_facts,
-            "publication": "team_success.json",
-        }
-        draft["verification"]["note"] = (
-            "Independent tool checks and their child-run evidence are recorded in team. "
-            "Their scope is not competition acceptance unless explicitly evidenced. "
-            "Review evidence and reproduce before manual library import."
-        )
-    atomic_memory_write(run_dir / "case_draft.yaml", draft)

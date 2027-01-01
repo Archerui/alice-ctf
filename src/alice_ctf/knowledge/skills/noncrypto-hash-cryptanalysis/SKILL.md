@@ -5,7 +5,7 @@ metadata:
   category: "crypto"
   keywords: "[\"XXH3\", \"XXH3-128\", \"XXH3-64\", \"xxhash\", \"non-cryptographic hash\", \"seed recovery\", \"preimage\", \"differential collision\", \"folded multiplication\", \"avalanche\", \"SipHash\", \"MurmurHash\", \"CityHash\", \"keyed hash\"]"
   source: "{\"type\":\"curated_writeup\",\"reference\":\"General non-cryptographic hash (XXH3-128) seed-recovery and preimage cryptanalysis patterns\"}"
-  resources: "[\"references/xxh3-128-internals-and-attack.md\"]"
+  resources: "[\"references/xxh3-128-internals-and-attack.md\", \"references/hash-faults-and-equality-oracles.md\"]"
 ---
 
 # Non-Cryptographic Hash Cryptanalysis (XXH3-128 / Keyed Fast Hashes)
@@ -38,5 +38,5 @@ metadata:
 - If `solve_fold_sum` misses a match on the first target sample, retry with a fresh random perturbation around `target_t - mean`.
 
 ## On-Demand Reference
-Load `references/xxh3-128-internals-and-attack.md` for the complete public XXH3-128 specification (`SECRET_DEFAULT`, primes, long-mode equations) and exact pure-Python implementations of saturated LLL right-kernel, 2D Gauss/Babai folded-product solver, and 2-stripe synthesis.
-- If the challenge pairs a custom XXH3 **equality-only oracle** with a **SHA-256 source-fault oracle** (e.g. `r24` + `thr35`), also read case `sha256-fault-8round-bridge-and-xxh3-carry-automaton` for the exact 8-round SHA-256 bridge + carry-automaton seed recovery (and reuse the 2-second 2D Gauss/Babai 3-term `fold64` solver for preimage synthesis!).
+- Load `references/xxh3-128-internals-and-attack.md` for the complete public XXH3-128 specification (`SECRET_DEFAULT`, primes, long-mode equations) and exact pure-Python implementations of saturated LLL right-kernel, 2D Gauss/Babai folded-product solver, and 2-stripe synthesis.
+- Load `references/hash-faults-and-equality-oracles.md` when facing single-block SHA-256 fault bridges (8-round closed-form inversion + $\mathbb{F}_2$-linear $\sigma_0$ inverse) or equality-only hash oracles (`x XOR (x + D)` carry-automaton seed recovery).

@@ -11,7 +11,7 @@ metadata:
 # General CTF Workflow
 
 ## Prerequisites
-Use when starting a challenge, replanning, or looking for a stable solution path. Start with the challenge metadata and attachments. Targets, credentials, flags, and run results in old cases are not facts about the current challenge.
+Use when starting a challenge, replanning, or looking for a stable solution path. Start with the challenge metadata and attachments. Targets, credentials, flags, and run results from earlier runs or examples are not facts about the current challenge.
 
 ## Workflow
 1. Use `list_files`, `read_file`, and `search_files` to inspect attachments, the prompt, and README. Use `file`, `xxd`, or `strings` through `run_command` when format identification is needed. List archives before extracting them.

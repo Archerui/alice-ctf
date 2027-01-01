@@ -31,7 +31,6 @@ class ContextBuilder:
         self, *, challenge: Challenge | dict[str, Any],
         plan: Any = None, memory: MemoryManager | Iterable[MemoryItem | dict[str, Any]] = (),
         active_skills: list[dict[str, Any]] | None = None,
-        retrieved_cases: list[dict[str, Any]] | None = None,
         history: list[dict[str, Any]] | None = None,
         last_observation: str = "", query: str | None = None,
     ) -> dict[str, Any]:
@@ -95,7 +94,6 @@ class ContextBuilder:
             "failed_attempts": selected_failures,
             "stale_memory": select([item for item in items if item.status == "stale"], self.max_failures),
             "active_skills": active_skills or [],
-            "retrieved_cases": retrieved_cases or [],
             "recent_observations": (history or [])[-self.recent_history_items:],
             "last_observation": last_observation,
             "memory_count": len(items),
@@ -106,6 +104,6 @@ class ContextBuilder:
                 "read_artifact accepts current-run artifacts only. Imported source_run_id references "
                 "require fresh current-run checks; a human can inspect original artifacts in the source run directory. "
                 "retry only with new evidence. Stale entries require revalidation and retain original targets. "
-                "Cases are method references: historical flags, endpoints, keys and values are not current answers."
+                "Skills are method references: verify every prerequisite and formula against the current challenge."
             ),
         }

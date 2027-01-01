@@ -232,7 +232,7 @@ def test_original_file_observation_supports_local_conclusion() -> None:
     assert conclusion.scope == "local"
 
 
-@pytest.mark.parametrize("tool", ["record_memory", "revise_memory", "search_skills", "load_skill", "search_cases", "read_case"])
+@pytest.mark.parametrize("tool", ["record_memory", "revise_memory", "search_skills", "load_skill"])
 def test_knowledge_and_memory_tool_errors_are_retained_as_failed_attempts(tool: str) -> None:
     memory = manager()
     call = ToolCall(run_id="run-a", workspace_id="work", call_id="failed-call", name=tool, arguments={})
@@ -247,7 +247,7 @@ def test_knowledge_and_memory_tool_errors_are_retained_as_failed_attempts(tool: 
     assert len(memory.items) == 1
 
 
-@pytest.mark.parametrize("tool", ["record_memory", "revise_memory", "search_skills", "load_skill", "search_cases", "read_case"])
+@pytest.mark.parametrize("tool", ["record_memory", "revise_memory", "search_skills", "load_skill"])
 def test_successful_knowledge_and_memory_tools_do_not_duplicate_observations(tool: str) -> None:
     memory = manager()
     call = ToolCall(run_id="run-a", workspace_id="work", call_id="success-call", name=tool, arguments={})

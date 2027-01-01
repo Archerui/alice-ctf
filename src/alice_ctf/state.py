@@ -55,7 +55,6 @@ class RunState(BaseModel):
     memory_items: list[dict[str, Any]] = Field(default_factory=list)
     active_skills: dict[str, dict[str, Any]] = Field(default_factory=dict)
     skill_catalog: list[dict[str, Any]] | None = None
-    retrieved_cases: list[dict[str, Any]] = Field(default_factory=list)
     knowledge_queries: list[dict[str, Any]] = Field(default_factory=list)
     team_config: dict[str, Any] | None = None
     team_tasks: dict[str, dict[str, Any]] = Field(default_factory=dict)
