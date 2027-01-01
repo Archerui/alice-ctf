@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -117,6 +118,7 @@ class KnowledgeStore:
         self.index_path = Path(index_path)
         self.library_dir = (Path(library_dir) if library_dir is not None
                             else Path(__file__).with_name("knowledge")).absolute()
+        self._lock = threading.RLock()
         # Constructing a resumed loop must not write before its run lock, or
         # require current library files when returning an already-finished run.
 
@@ -215,50 +217,51 @@ class KnowledgeStore:
             connection.close()
 
     def _ensure_index(self) -> None:
-        if self.library_dir.is_symlink():
-            raise ValueError("Knowledge library cannot be a symlink")
-        self.library_dir = self.library_dir.resolve()
-        if not self.library_dir.is_dir():
-            raise ValueError("Knowledge library directory does not exist")
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        if self.index_path.is_symlink():
-            raise ValueError("Knowledge index cannot be a symlink")
-        files = self._files()
-        fingerprint = hashlib.sha256(json.dumps([_INDEX_VERSION, files], ensure_ascii=False).encode()).hexdigest()
-        with self._connect() as connection:
-            connection.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            row = connection.execute("SELECT value FROM metadata WHERE key='fingerprint'").fetchone()
-            if row is not None and row["value"] == fingerprint:
-                return
-            # Parse before replacing anything, preserving a usable old index on malformed input.
-            documents = [self._parse(filename, text) for filename, text in files
-                         if len(PurePosixPath(filename).parts) == 3 and filename.endswith("/SKILL.md")]
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("DROP TABLE IF EXISTS documents")
-            connection.execute("DROP TABLE IF EXISTS chunks")
-            connection.execute("DROP TABLE IF EXISTS chunks_fts")
-            connection.execute("CREATE TABLE documents (kind TEXT, id TEXT, category TEXT, payload TEXT, PRIMARY KEY (kind,id))")
-            connection.execute("CREATE TABLE chunks (kind TEXT, id TEXT, source TEXT, text TEXT)")
-            connection.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(tokens, title_tokens, keyword_tokens)")
-            for document in documents:
-                payload = document["payload"]
-                connection.execute("INSERT INTO documents VALUES (?,?,?,?)", (
-                    document["kind"], document["id"], document["category"],
-                    json.dumps(payload, ensure_ascii=False)))
-                sections = document["sections"] or [{"section": "Overview", "start_line": 1,
-                                                       "end_line": 1, "text": document["summary"]}]
-                for section in sections:
-                    source = {key: value for key, value in section.items() if key != "text"}
-                    source.setdefault("file", document["file"])
-                    source.setdefault("sha256", payload["source"]["sha256"])
-                    source["origin"] = payload["source"].get("origin")
-                    cursor = connection.execute("INSERT INTO chunks VALUES (?,?,?,?)", (
-                        document["kind"], document["id"], json.dumps(source, ensure_ascii=False), section["text"]))
-                    connection.execute("INSERT INTO chunks_fts(rowid,tokens,title_tokens,keyword_tokens) VALUES (?,?,?,?)", (
-                        cursor.lastrowid, " ".join(tokenize(section["text"])),
-                        " ".join(tokenize(document["title"] + " " + document["summary"])),
-                        " ".join(tokenize(" ".join(document["keywords"])))))
-            connection.execute("INSERT OR REPLACE INTO metadata VALUES ('fingerprint',?)", (fingerprint,))
+        with self._lock:
+            if self.library_dir.is_symlink():
+                raise ValueError("Knowledge library cannot be a symlink")
+            self.library_dir = self.library_dir.resolve()
+            if not self.library_dir.is_dir():
+                raise ValueError("Knowledge library directory does not exist")
+            self.index_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.index_path.is_symlink():
+                raise ValueError("Knowledge index cannot be a symlink")
+            files = self._files()
+            fingerprint = hashlib.sha256(json.dumps([_INDEX_VERSION, files], ensure_ascii=False).encode()).hexdigest()
+            with self._connect() as connection:
+                connection.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                row = connection.execute("SELECT value FROM metadata WHERE key='fingerprint'").fetchone()
+                if row is not None and row["value"] == fingerprint:
+                    return
+                # Parse before replacing anything, preserving a usable old index on malformed input.
+                documents = [self._parse(filename, text) for filename, text in files
+                             if len(PurePosixPath(filename).parts) == 3 and filename.endswith("/SKILL.md")]
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("DROP TABLE IF EXISTS documents")
+                connection.execute("DROP TABLE IF EXISTS chunks")
+                connection.execute("DROP TABLE IF EXISTS chunks_fts")
+                connection.execute("CREATE TABLE documents (kind TEXT, id TEXT, category TEXT, payload TEXT, PRIMARY KEY (kind,id))")
+                connection.execute("CREATE TABLE chunks (kind TEXT, id TEXT, source TEXT, text TEXT)")
+                connection.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(tokens, title_tokens, keyword_tokens)")
+                for document in documents:
+                    payload = document["payload"]
+                    connection.execute("INSERT INTO documents VALUES (?,?,?,?)", (
+                        document["kind"], document["id"], document["category"],
+                        json.dumps(payload, ensure_ascii=False)))
+                    sections = document["sections"] or [{"section": "Overview", "start_line": 1,
+                                                           "end_line": 1, "text": document["summary"]}]
+                    for section in sections:
+                        source = {key: value for key, value in section.items() if key != "text"}
+                        source.setdefault("file", document["file"])
+                        source.setdefault("sha256", payload["source"]["sha256"])
+                        source["origin"] = payload["source"].get("origin")
+                        cursor = connection.execute("INSERT INTO chunks VALUES (?,?,?,?)", (
+                            document["kind"], document["id"], json.dumps(source, ensure_ascii=False), section["text"]))
+                        connection.execute("INSERT INTO chunks_fts(rowid,tokens,title_tokens,keyword_tokens) VALUES (?,?,?,?)", (
+                            cursor.lastrowid, " ".join(tokenize(section["text"])),
+                            " ".join(tokenize(document["title"] + " " + document["summary"])),
+                            " ".join(tokenize(" ".join(document["keywords"])))))
+                connection.execute("INSERT OR REPLACE INTO metadata VALUES ('fingerprint',?)", (fingerprint,))
 
     @staticmethod
     def _brief(payload: dict[str, Any]) -> dict[str, Any]:

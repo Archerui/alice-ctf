@@ -440,6 +440,16 @@ def _summarize_tool_observation(
             parts.append(f"replaced={str(bool(output['replaced'])).lower()}")
         if output.get("artifact_id"):
             parts.append(f"artifact={output['artifact_id']}")
+    elif name == "edit_file":
+        path = output.get("path") or call.arguments.get("path") or ""
+        if path:
+            parts.append(f"path={path}")
+        if "replacements" in output:
+            parts.append(f"replacements={output['replacements']}")
+        if "size_bytes" in output:
+            parts.append(f"size_bytes={output['size_bytes']}")
+        if output.get("artifact_id"):
+            parts.append(f"artifact={output['artifact_id']}")
     elif name == "list_files":
         path = output.get("path") or call.arguments.get("path") or "."
         entries = output.get("entries")

@@ -80,7 +80,8 @@ def test_discover_load_resource_survives_history_and_resume(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         loop.run()
     initial = user_payload(model.messages[0])
-    assert len(initial["available_tools"]) == 10
+    assert len(initial["available_tools"]) == 11
+    assert any(item["name"] == "edit_file" for item in initial["available_tools"])
     assert len(initial["skill_catalog"]) == len(loop.knowledge.catalog())
     assert len(initial["skill_catalog"]) >= 18
     assert any(item["id"] == "rsa-factorization" for item in initial["skill_catalog"])

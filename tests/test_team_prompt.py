@@ -116,3 +116,26 @@ def test_worker_prompt_deduplicates_structured_context_and_caps_observation() ->
     assert len(payload["last_observation"]) <= 20000
     assert "START" in payload["last_observation"] and "TAIL_ARTIFACT_ID" in payload["last_observation"]
     assert payload["skill_catalog"] == [{"id": "crypto", "category": "crypto", "description": "Crypto"}]
+
+
+def test_team_prompts_keep_static_prefix_identical_across_steps() -> None:
+    kwargs = worker_kwargs()
+    tool_specs = [{"name": "run_command", "description": "Run"}, {"name": "read_file", "description": "Read"}]
+    catalog = [{"id": "crypto", "category": "crypto", "description": "Crypto"}]
+    v1 = build_verifier_messages(
+        **kwargs, worker_results=[worker_result()], verification_goal="Verify flag",
+        tool_specs=tool_specs, skill_catalog=catalog, structured_context={"key_facts": []},
+    )
+    kwargs2 = {**kwargs, "history": [{"call_id": "c1", "observation_excerpt": "ran"}], "last_observation": "new obs", "remaining_steps": 3}
+    v2 = build_verifier_messages(
+        **kwargs2, worker_results=[worker_result()], verification_goal="Verify flag",
+        tool_specs=tool_specs, skill_catalog=catalog, structured_context={"key_facts": [{"text": "checked"}]},
+    )
+    assert v1[0]["content"] == v2[0]["content"]
+    u1, u2 = v1[1]["content"], v2[1]["content"]
+    assert '\n  "challenge":' not in u1
+    marker = '"file_tree":"input.json\\ncheck.py"'
+    assert marker in u1 and marker in u2
+    end = u1.index(marker) + len(marker)
+    assert u1[:end] == u2[:end]
+    assert u1.index('"available_tools"') < u1.index('"worker_results"') < u1.index('"last_observation"') < u1.index('"remaining_steps"')

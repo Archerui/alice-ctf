@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from .actions import (
     CallToolAction,
+    CallToolsAction,
     FinishAction,
     RunCommandAction,
     SetPlanAction,
@@ -194,6 +195,16 @@ class AgentLoop:
 
     @staticmethod
     def _legacy_command_action(action: Any) -> Any:
+        # Normalize single-call call_tools to the single-tool path so existing
+        # single-call behaviors and anti-loop policies apply uniformly.
+        if isinstance(action, CallToolsAction) and len(action.calls) == 1:
+            only = action.calls[0]
+            action = CallToolAction(
+                action="call_tool",
+                tool=only.tool,
+                arguments=only.arguments,
+                rationale=action.rationale,
+            )
         # Valid command calls retain the existing candidate/anti-loop policies.
         # Invalid arguments go through the registry to get a structured error.
         if (
@@ -403,7 +414,7 @@ class AgentLoop:
         response: str,
         error: str,
         schema_hint: str | None = None,
-    ) -> RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction | None:
+    ) -> CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction | None:
         repair_response = self.llm.complete(
             build_repair_messages(
                 response,
@@ -432,9 +443,9 @@ class AgentLoop:
     def _repair_language_if_needed(
         self,
         response: str,
-        action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+        action: CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
         schema_hint: str | None = None,
-    ) -> RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction | None:
+    ) -> CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction | None:
         language_error = self._action_language_error(action)
         if not language_error:
             return action
@@ -443,7 +454,7 @@ class AgentLoop:
 
     def _action_language_error(
         self,
-        action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+        action: CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
     ) -> str | None:
         fields = _natural_language_fields(action)
         if not fields:
@@ -832,14 +843,14 @@ def plan_from_action(action: SetPlanAction) -> PlanResult:
 
 
 def _natural_language_fields(
-    action: CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+    action: CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
 ) -> list[str]:
     fields: list[str] = []
     if isinstance(action, SetPlanAction):
         fields.extend([action.summary, action.chosen_strategy, action.rationale])
         fields.extend(action.steps)
         fields.extend(action.alternatives)
-    elif isinstance(action, (CallToolAction, RunCommandAction, SubmitFlagAction, FinishAction)):
+    elif isinstance(action, (CallToolAction, CallToolsAction, RunCommandAction, SubmitFlagAction, FinishAction)):
         fields.append(action.rationale)
     return [field.strip() for field in fields if field and field.strip()]
 

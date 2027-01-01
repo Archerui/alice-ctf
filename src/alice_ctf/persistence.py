@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Literal
@@ -74,6 +75,7 @@ class ExecutionLedger:
     def __init__(self, run_dir: Path) -> None:
         run_dir.mkdir(parents=True, exist_ok=True)
         self.path = run_dir / "executions.sqlite"
+        self._lock = threading.Lock()
         with self._connection() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS tool_executions ("
@@ -110,23 +112,25 @@ class ExecutionLedger:
 
     def prepare(self, call: ToolCall) -> None:
         """Record intent without dispatching; such an entry is safe to execute."""
-        with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            self._prepare(connection, call)
+        with self._lock:
+            with self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                self._prepare(connection, call)
 
     def execute(self, call: ToolCall, execute_callback: Callable[[], ToolResult]) -> ToolResult:
-        with self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            row = self._prepare(connection, call)
-            if row["status"] == "completed":
-                result = ToolResult.model_validate_json(row["result_json"])
-                validate_artifacts(self.path.parent, result.artifacts)
-                return result
-            if row["status"] == "running":
-                raise UncertainToolExecution(call.call_id)
-            connection.execute(
-                "UPDATE tool_executions SET status = 'running' WHERE call_id = ?", (call.call_id,)
-            )
+        with self._lock:
+            with self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = self._prepare(connection, call)
+                if row["status"] == "completed":
+                    result = ToolResult.model_validate_json(row["result_json"])
+                    validate_artifacts(self.path.parent, result.artifacts)
+                    return result
+                if row["status"] == "running":
+                    raise UncertainToolExecution(call.call_id)
+                connection.execute(
+                    "UPDATE tool_executions SET status = 'running' WHERE call_id = ?", (call.call_id,)
+                )
 
         # Exceptions (including KeyboardInterrupt) intentionally leave 'running'.
         result = execute_callback()
@@ -134,18 +138,20 @@ class ExecutionLedger:
             raise TypeError("Tool execution must return ToolResult")
         if result.call_id != call.call_id or result.tool_name != call.name:
             raise ToolCallConflictError("Tool result does not match the dispatched call")
-        with self._connection() as connection:
-            connection.execute(
-                "UPDATE tool_executions SET status = 'completed', result_json = ? WHERE call_id = ?",
-                (result.model_dump_json(), call.call_id),
-            )
+        with self._lock:
+            with self._connection() as connection:
+                connection.execute(
+                    "UPDATE tool_executions SET status = 'completed', result_json = ? WHERE call_id = ?",
+                    (result.model_dump_json(), call.call_id),
+                )
         return result
 
     def status(self, call_id: str) -> str | None:
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT status FROM tool_executions WHERE call_id = ?", (call_id,)
-            ).fetchone()
+        with self._lock:
+            with self._connection() as connection:
+                row = connection.execute(
+                    "SELECT status FROM tool_executions WHERE call_id = ?", (call_id,)
+                ).fetchone()
         return row["status"] if row else None
 
 

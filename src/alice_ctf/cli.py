@@ -921,6 +921,13 @@ def _print_event(event: str, payload: dict, language) -> None:
         summary = payload.get("rationale") or payload["tool"]
         emit(f"[blue]{phase}: {summary}[/blue]", highlight=False)
         return
+    if event == "tool_batch_start":
+        phase = phase_name(language, payload["phase"])
+        tools = ", ".join(payload.get("tools", []))
+        rationale = payload.get("rationale") or ""
+        summary = f"{rationale} ({tools})" if rationale else tools
+        emit(f"[blue]{phase}: {summary}[/blue]", highlight=False)
+        return
     if event == "tool_done":
         if payload["status"] != "success":
             phase = phase_name(language, payload["phase"])

@@ -1,6 +1,14 @@
 import pytest
 
-from alice_ctf.actions import CallToolAction, FinishAction, RunCommandAction, SetPlanAction, parse_action
+from alice_ctf.actions import (
+    CallToolAction,
+    CallToolsAction,
+    FinishAction,
+    MAX_PARALLEL_TOOL_CALLS,
+    RunCommandAction,
+    SetPlanAction,
+    parse_action,
+)
 
 
 def test_parse_action_accepts_fenced_json() -> None:
@@ -143,3 +151,74 @@ def test_parse_team_worker_action_accepts_dsml() -> None:
     assert action.tool == "read_file"
     assert action.arguments == {"path": "chall.py", "start_line": 10}
     assert action.rationale == "Read source"
+
+
+def test_parse_action_accepts_call_tools_and_enforces_bounds() -> None:
+    action = parse_action(
+        '{"action":"call_tools","calls":['
+        '{"tool":"read_file","arguments":{"path":"a.py"}},'
+        '{"tool":"read_file","arguments":{"path":"b.py"}}'
+        '],"rationale":"Read both files in parallel"}'
+    )
+    assert isinstance(action, CallToolsAction)
+    assert [call.tool for call in action.calls] == ["read_file", "read_file"]
+    assert action.calls[1].arguments == {"path": "b.py"}
+
+    with pytest.raises(Exception):
+        parse_action('{"action":"call_tools","calls":[]}')
+
+    too_many = ",".join('{"tool":"list_files","arguments":{}}' for _ in range(MAX_PARALLEL_TOOL_CALLS + 1))
+    with pytest.raises(Exception):
+        parse_action(f'{{"action":"call_tools","calls":[{too_many}]}}')
+
+
+def test_parse_action_aggregates_multiple_dsml_invokes_into_call_tools() -> None:
+    raw = (
+        "<｜DSML｜ calls>\n"
+        '<｜DSML｜ invoke name="read_file">\n'
+        '<｜DSML｜ parameter name="path" string="true">a.py</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="rationale" string="true">Read a</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n"
+        '<｜DSML｜ invoke name="run_command">\n'
+        '<｜DSML｜ parameter name="command" string="true">python3 a.py</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="rationale" string="true">Run a</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n"
+        "</｜DSML｜ calls>"
+    )
+    action = parse_action(raw)
+    assert isinstance(action, CallToolsAction)
+    assert len(action.calls) == 2
+    assert action.calls[0].tool == "read_file"
+    assert action.calls[0].arguments == {"path": "a.py"}
+    assert action.calls[1].tool == "run_command"
+    assert action.calls[1].arguments == {"command": "python3 a.py"}
+    assert action.rationale == "Read a; Run a"
+
+
+def test_parse_team_worker_action_accepts_call_tools_and_multi_dsml() -> None:
+    from alice_ctf.team_protocol import (
+        DEFAULT_WORKER_TOOLS,
+        TeamCallToolsAction,
+        parse_verifier_action,
+        parse_worker_action,
+    )
+
+    assert "edit_file" in DEFAULT_WORKER_TOOLS
+    parsed = parse_worker_action(
+        '{"action":"call_tools","calls":['
+        '{"tool":"read_file","arguments":{"path":"a.py"}},'
+        '{"tool":"edit_file","arguments":{"path":"solve.py","old_text":"1","new_text":"2"}}'
+        '],"rationale":"Read and edit"}'
+    )
+    assert isinstance(parsed, TeamCallToolsAction)
+    assert [c.tool for c in parsed.calls] == ["read_file", "edit_file"]
+
+    raw = (
+        "<|DSML| calls>\n"
+        '<|DSML| invoke name="read_file"><|DSML| parameter name="path" string="true">x.py</|DSML| parameter></|DSML| invoke>\n'
+        '<|DSML| invoke name="read_file"><|DSML| parameter name="path" string="true">y.py</|DSML| parameter></|DSML| invoke>\n'
+        "</|DSML| calls>"
+    )
+    verified = parse_verifier_action(raw)
+    assert isinstance(verified, TeamCallToolsAction)
+    assert [c.arguments["path"] for c in verified.calls] == ["x.py", "y.py"]

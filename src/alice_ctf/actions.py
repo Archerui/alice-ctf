@@ -7,6 +7,9 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, TypeAdapter
 
 
+MAX_PARALLEL_TOOL_CALLS = 8
+
+
 class RunCommandAction(BaseModel):
     action: Literal["run_command"]
     command: str = Field(min_length=1)
@@ -17,6 +20,17 @@ class CallToolAction(BaseModel):
     action: Literal["call_tool"]
     tool: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    rationale: str = ""
+
+
+class ToolInvocation(BaseModel):
+    tool: str = Field(min_length=1)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class CallToolsAction(BaseModel):
+    action: Literal["call_tools"]
+    calls: list[ToolInvocation] = Field(min_length=1, max_length=MAX_PARALLEL_TOOL_CALLS)
     rationale: str = ""
 
 
@@ -42,7 +56,7 @@ class SetPlanAction(BaseModel):
 
 
 AgentAction = Annotated[
-    CallToolAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
+    CallToolAction | CallToolsAction | RunCommandAction | SubmitFlagAction | FinishAction | SetPlanAction,
     Field(discriminator="action"),
 ]
 
@@ -60,6 +74,7 @@ _DSML_PARAM_RE = re.compile(
 _DIRECT_ACTION_NAMES = {
     "run_command",
     "call_tool",
+    "call_tools",
     "set_plan",
     "submit_flag",
     "finish",
@@ -71,11 +86,7 @@ _DIRECT_ACTION_NAMES = {
 }
 
 
-def parse_dsml_action(text: str) -> dict[str, Any] | None:
-    """Parse DeepSeek native DSML tool-call markup into an action dictionary."""
-    match = _DSML_INVOKE_RE.search(text)
-    if not match:
-        return None
+def _parse_single_dsml_invoke(match: re.Match[str]) -> tuple[str, dict[str, Any]]:
     name = match.group(1).strip()
     body = match.group(2)
     params: dict[str, Any] = {}
@@ -91,6 +102,10 @@ def parse_dsml_action(text: str) -> dict[str, Any] | None:
         else:
             value = raw_value
         params[key] = value
+    return name, params
+
+
+def _dsml_invoke_to_action(name: str, params: dict[str, Any]) -> dict[str, Any]:
     if name in _DIRECT_ACTION_NAMES:
         return {"action": name, **params}
     rationale = params.pop("rationale", "")
@@ -101,6 +116,46 @@ def parse_dsml_action(text: str) -> dict[str, Any] | None:
         "tool": name,
         "arguments": params,
         "rationale": rationale,
+    }
+
+
+def parse_dsml_action(text: str) -> dict[str, Any] | None:
+    """Parse DeepSeek native DSML tool-call markup into an action dictionary."""
+    matches = list(_DSML_INVOKE_RE.finditer(text))
+    if not matches:
+        return None
+    parsed = [_parse_single_dsml_invoke(match) for match in matches]
+    if len(parsed) == 1:
+        name, params = parsed[0]
+        return _dsml_invoke_to_action(name, dict(params))
+
+    calls: list[dict[str, Any]] = []
+    rationales: list[str] = []
+    for name, raw_params in parsed:
+        params = dict(raw_params)
+        if name == "call_tool":
+            tool_name = params.get("tool")
+            arguments = params.get("arguments", {})
+            rationale = params.get("rationale", "")
+            if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+                return _dsml_invoke_to_action(parsed[0][0], dict(parsed[0][1]))
+            calls.append({"tool": tool_name, "arguments": arguments})
+        elif name == "run_command":
+            rationale = params.pop("rationale", "")
+            calls.append({"tool": "run_command", "arguments": params})
+        elif name in _DIRECT_ACTION_NAMES:
+            return _dsml_invoke_to_action(parsed[0][0], dict(parsed[0][1]))
+        else:
+            rationale = params.pop("rationale", "")
+            calls.append({"tool": name, "arguments": params})
+        if rationale:
+            text_rationale = rationale if isinstance(rationale, str) else str(rationale)
+            if text_rationale.strip():
+                rationales.append(text_rationale.strip())
+    return {
+        "action": "call_tools",
+        "calls": calls,
+        "rationale": "; ".join(rationales),
     }
 
 
@@ -161,27 +216,24 @@ def parse_action(text: str) -> AgentAction:
 
 def action_schema_hint() -> str:
     return (
-        'Return exactly one JSON object: '
-        '{"action":"call_tool","tool":"read_file","arguments":{"path":"solve.py"},'
-        '"rationale":"..."}, '
+        'Return one JSON object: '
+        '{"action":"call_tool","tool":"read_file","arguments":{"path":"solve.py"},"rationale":"..."}, '
+        '{"action":"call_tools","calls":[{"tool":"read_file","arguments":{"path":"a.py"}}],"rationale":"..."}, '
         '{"action":"run_command","command":"...","rationale":"..."}, '
-        '{"action":"set_plan","summary":"...","chosen_strategy":"...",'
-        '"steps":["..."],"alternatives":["..."],"rationale":"..."}, '
+        '{"action":"set_plan","summary":"...","chosen_strategy":"...","steps":["..."],"alternatives":["..."],"rationale":"..."}, '
         '{"action":"submit_flag","flag":"flag{...}","rationale":"..."}, '
         'or {"action":"finish","status":"give_up","rationale":"..."}. '
-        'For call_tool, choose a tool and arguments from available_tools. '
+        f'Choose tools from available_tools (up to {MAX_PARALLEL_TOOL_CALLS} in call_tools). '
         'The host assigns call_id, run_id, and workspace_id; do not generate them.'
     )
 
 
 def planning_action_schema_hint() -> str:
     return (
-        'Return exactly one JSON object. During planning you may use '
-        '{"action":"call_tool","tool":"read_file","arguments":{"path":"chall.py"},'
-        '"rationale":"..."} from available_tools, or '
-        '{"action":"run_command","command":"...","rationale":"..."} to inspect '
-        'the challenge, or finish planning with '
-        '{"action":"set_plan","summary":"...","chosen_strategy":"...",'
-        '"steps":["..."],"alternatives":["..."],"rationale":"..."}. '
+        'Return one JSON object: '
+        '{"action":"call_tool","tool":"read_file","arguments":{"path":"chall.py"},"rationale":"..."}, '
+        '{"action":"call_tools","calls":[{"tool":"read_file","arguments":{"path":"chall.py"}}],"rationale":"..."}, '
+        '{"action":"run_command","command":"...","rationale":"..."}, or '
+        '{"action":"set_plan","summary":"...","chosen_strategy":"...","steps":["..."],"alternatives":["..."],"rationale":"..."}. '
         'The host assigns call_id, run_id, and workspace_id; do not generate them.'
     )

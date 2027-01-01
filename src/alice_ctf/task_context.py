@@ -13,6 +13,7 @@ from .environment import NC_RE, extract_targets_from_challenge, URL_RE
 from .memory import MemoryArchive, MemoryManager, atomic_memory_write
 from .persistence import RunManifest, executor_identity
 from .state import RunState
+from .tool_protocol import ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from .loop import AgentLoop
@@ -86,6 +87,12 @@ def observe_tool(loop: AgentLoop) -> None:
     if call is None or result is None:
         # Checkpoints from stage 2 did not retain the original ToolCall.
         return
+    observe_tool_result(loop, call, result)
+
+
+def observe_tool_result(loop: AgentLoop, call: ToolCall, result: ToolResult) -> None:
+    """Apply one durable tool result to task memory and active knowledge."""
+    state = loop.state
     if call.call_id != result.call_id:
         raise ValueError("Observation call and result disagree")
     manager = memory_manager(loop)

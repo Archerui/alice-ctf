@@ -376,3 +376,50 @@ def test_structured_prompt_deduplicates_frame_caps_observation_and_compacts_cata
     assert payload["skill_catalog"] == [
         {"id": "lattice-cryptanalysis", "category": "crypto", "description": "LLL/BKZ/Coppersmith"}
     ]
+
+
+def test_prompt_keeps_static_prefix_identical_across_steps_and_uses_compact_json() -> None:
+    builder = PromptBuilder()
+    challenge = Challenge(name="rsa-cache", category=Category.CRYPTO, description="Factor n")
+    tool_specs = [{"name": "run_command", "description": "Run cmd", "input_schema": {"type": "object"}}]
+    catalog = [{"id": "crypto", "category": "crypto", "description": "Crypto workflow"}]
+    step1 = builder.build_messages(
+        challenge=challenge, file_tree="chall.py", history=[], last_observation="step 1 obs",
+        remaining_steps=50, tool_specs=tool_specs, structured_context={"key_facts": []}, skill_catalog=catalog,
+    )
+    step2 = builder.build_messages(
+        challenge=challenge, file_tree="chall.py", history=[{"action": "run_command", "command": "ls"}],
+        last_observation="step 2 obs", remaining_steps=49, tool_specs=tool_specs,
+        structured_context={"key_facts": [{"id": "m1", "text": "fact"}]}, skill_catalog=catalog,
+    )
+    assert step1[0]["content"] == step2[0]["content"]
+    u1, u2 = step1[1]["content"], step2[1]["content"]
+    # Compact JSON without indent=2 whitespace bloat.
+    assert '\n  "challenge":' not in u1
+    # Static prefix through challenge + unchanged file_tree is byte-for-byte identical.
+    marker = '"file_tree":"chall.py"'
+    assert marker in u1 and marker in u2
+    end = u1.index(marker) + len(marker)
+    assert u1[:end] == u2[:end]
+    # Static fields appear strictly before volatile fields.
+    assert u1.index('"available_tools"') < u1.index('"challenge"') < u1.index('"last_observation"') < u1.index('"remaining_steps"')
+
+
+def test_compact_history_truncates_call_tools_arguments_and_commands() -> None:
+    long_text = "x" * 2000
+    history = [
+        {
+            "action": "call_tools",
+            "calls": [
+                {"tool": "edit_file", "arguments": {"path": "solve.py", "old_text": "a", "new_text": long_text}},
+                {"tool": "run_command", "command": "python3 -c '" + long_text + "'"},
+            ],
+        }
+    ]
+    compacted = compact_history(history)
+    calls = compacted[0]["calls"]
+    assert len(calls[0]["arguments"]["new_text"]) < 700
+    assert calls[0]["arguments_truncated_for_prompt"] is True
+    assert len(calls[1]["command"]) < 700
+    assert calls[1]["command_truncated_for_prompt"] is True
+    assert history[0]["calls"][0]["arguments"]["new_text"] == long_text

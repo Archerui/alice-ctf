@@ -50,7 +50,7 @@ def _jsonable(value: Any) -> Any:
 def _messages(role: str, payload: dict[str, Any], language: Language) -> list[dict[str, str]]:
     return [
         {"role": "system", "content": role + "\n\n" + COMMON_POLICY + "\n\n" + language_instruction(language)},
-        {"role": "user", "content": json.dumps(_jsonable(payload), ensure_ascii=False, indent=2)},
+        {"role": "user", "content": json.dumps(_jsonable(payload), ensure_ascii=False, separators=(",", ":"))},
     ]
 
 
@@ -99,44 +99,38 @@ def build_supervisor_messages(
         "If no reliable check is possible, retain candidate/uncertain status instead of claiming success.",
         {
             "role": "supervisor",
+            "allowed_actions": supervisor_action_schema_hint(),
+            "max_workers": max_workers,
+            "skill_catalog": compact_skill_catalog(skill_catalog or []),
             "challenge": challenge.as_prompt_dict(),
-            "global_plan": plan,
             "file_tree": file_tree,
+            "global_plan": plan,
             "tasks": _reports(tasks or [], Subtask),
-            "task_states": task_states or {},
             "worker_results": _reports(worker_results or [], WorkerResult),
             "verification_results": _reports(verification_results or [], VerificationResult),
             "shared_facts": shared_facts or [],
+            "task_states": task_states or {},
             "recent_decisions": compact_history((history or [])[-6:]),
             "last_observation": compact_observation(last_observation),
             "remaining_rounds": remaining_rounds,
-            "max_workers": max_workers,
-            "skill_catalog": compact_skill_catalog(skill_catalog or []),
-            "allowed_actions": supervisor_action_schema_hint(),
         },
         language,
     )
 
 
 def _worker_payload(
-    *, challenge: Challenge, subtask: Subtask | dict[str, Any],
+    *, role: str, allowed_actions: str,
+    challenge: Challenge, subtask: Subtask | dict[str, Any],
     history: list[dict[str, Any]], last_observation: str, remaining_steps: int,
     tool_specs: list[dict[str, Any]] | None, file_tree: str,
     structured_context: dict[str, Any] | None, skill_catalog: list[dict[str, Any]] | None,
-    run_id: str,
+    run_id: str, extra_static: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     task = Subtask.model_validate(_jsonable(subtask))
-    return {
-        "challenge": challenge.as_prompt_dict(),
-        "subtask": task.model_dump(mode="json"),
-        "current_run_id": run_id,
-        "file_tree": file_tree,
-        "structured_context": compact_structured_context(structured_context or {}),
-        "skill_catalog": compact_skill_catalog(skill_catalog or []),
-        "recent_history": compact_history(history[-6:]),
-        "last_observation": compact_observation(last_observation),
-        "remaining_steps": remaining_steps,
-        "available_tools": [spec for spec in (tool_specs or []) if spec.get("name") in task.allowed_tools],
+    # Order keys from static -> semi-static -> volatile to maximize LLM prefix cache hits.
+    payload: dict[str, Any] = {
+        "role": role,
+        "allowed_actions": allowed_actions,
         "evidence_policy": (
             "Evidence references must cite actual call IDs from this run and, when available, "
             "immutable artifact IDs returned by those calls. current_run_id is the namespace "
@@ -145,7 +139,22 @@ def _worker_payload(
             "as files in your workspace by the host; inspect those files using their listed paths. "
             "Do not fabricate IDs, claim verification by confidence, or promote stale facts."
         ),
+        "available_tools": [spec for spec in (tool_specs or []) if spec.get("name") in task.allowed_tools],
+        "skill_catalog": compact_skill_catalog(skill_catalog or []),
+        "challenge": challenge.as_prompt_dict(),
+        "subtask": task.model_dump(mode="json"),
+        "current_run_id": run_id,
     }
+    if extra_static:
+        payload.update(extra_static)
+    payload.update({
+        "file_tree": file_tree,
+        "structured_context": compact_structured_context(structured_context or {}),
+        "recent_history": compact_history(history[-6:]),
+        "last_observation": compact_observation(last_observation),
+        "remaining_steps": remaining_steps,
+    })
+    return payload
 
 
 def build_solver_messages(
@@ -156,11 +165,11 @@ def build_solver_messages(
     skill_catalog: list[dict[str, Any]] | None = None, run_id: str = "",
 ) -> list[dict[str, str]]:
     payload = _worker_payload(
+        role="solver", allowed_actions=worker_action_schema_hint(),
         challenge=challenge, subtask=subtask, history=history, last_observation=last_observation,
         remaining_steps=remaining_steps, tool_specs=tool_specs, file_tree=file_tree,
         structured_context=structured_context, skill_catalog=skill_catalog, run_id=run_id,
     )
-    payload.update(role="solver", allowed_actions=worker_action_schema_hint())
     return _messages(
         "You are a Solver assigned one concrete subtask. Investigate only that goal and its "
         "completion criteria, using your private workspace, history, structured memory and allowed "
@@ -187,14 +196,14 @@ def build_verifier_messages(
     skill_catalog: list[dict[str, Any]] | None = None, run_id: str = "",
 ) -> list[dict[str, str]]:
     payload = _worker_payload(
+        role="verifier", allowed_actions=verifier_action_schema_hint(),
         challenge=challenge, subtask=subtask, history=history, last_observation=last_observation,
         remaining_steps=remaining_steps, tool_specs=tool_specs, file_tree=file_tree,
         structured_context=structured_context, skill_catalog=skill_catalog, run_id=run_id,
-    )
-    payload.update(
-        role="verifier", verification_goal=verification_goal,
-        worker_results=_reports(worker_results or [], WorkerResult),
-        allowed_actions=verifier_action_schema_hint(),
+        extra_static={
+            "verification_goal": verification_goal,
+            "worker_results": _reports(worker_results or [], WorkerResult),
+        },
     )
     return _messages(
         "You are the independent Verifier. You receive structured claims and referenced evidence, "

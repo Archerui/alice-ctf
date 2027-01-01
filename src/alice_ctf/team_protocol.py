@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from .actions import extract_json_object, iter_json_objects, parse_dsml_action
+from .actions import MAX_PARALLEL_TOOL_CALLS, extract_json_object, iter_json_objects, parse_dsml_action
 from .artifact_store import ArtifactRef
 
 
@@ -41,8 +41,8 @@ class TeamArtifactRef(TeamModel):
 
 
 DEFAULT_WORKER_TOOLS = (
-    "run_command", "list_files", "read_file", "write_file", "search_files",
-    "read_artifact", "search_skills", "load_skill",
+    "run_command", "list_files", "read_file", "write_file", "edit_file",
+    "search_files", "read_artifact", "search_skills", "load_skill",
     "record_memory", "revise_memory",
 )
 
@@ -129,6 +129,17 @@ class TeamCallToolAction(TeamModel):
     rationale: str = Field(default="", max_length=12000)
 
 
+class TeamToolInvocation(TeamModel):
+    tool: str = Field(min_length=1, max_length=256)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class TeamCallToolsAction(TeamModel):
+    action: Literal["call_tools"]
+    calls: list[TeamToolInvocation] = Field(min_length=1, max_length=MAX_PARALLEL_TOOL_CALLS)
+    rationale: str = Field(default="", max_length=12000)
+
+
 class TeamRunCommandAction(TeamModel):
     action: Literal["run_command"]
     command: str = Field(min_length=1)
@@ -206,8 +217,8 @@ class CancelAction(TeamModel):
 
 SupervisorAction = Annotated[DispatchAction | VerifyAction | CancelAction | SupervisorFinishAction, Field(discriminator="action")]
 TeamAction = SupervisorAction
-WorkerAction = Annotated[TeamCallToolAction | TeamRunCommandAction | FinishWorkerAction, Field(discriminator="action")]
-VerifierAction = Annotated[TeamCallToolAction | TeamRunCommandAction | FinishVerificationAction, Field(discriminator="action")]
+WorkerAction = Annotated[TeamCallToolAction | TeamCallToolsAction | TeamRunCommandAction | FinishWorkerAction, Field(discriminator="action")]
+VerifierAction = Annotated[TeamCallToolAction | TeamCallToolsAction | TeamRunCommandAction | FinishVerificationAction, Field(discriminator="action")]
 
 SUPERVISOR_ACTION_ADAPTER = TypeAdapter(SupervisorAction)
 WORKER_ACTION_ADAPTER = TypeAdapter(WorkerAction)
@@ -266,6 +277,8 @@ def supervisor_action_schema_hint() -> str:
 def _tool_action_hint() -> str:
     return (
         '{"action":"call_tool","tool":"read_file","arguments":{"path":"chall.py"},"rationale":"..."}, '
+        '{"action":"call_tools","calls":[{"tool":"read_file","arguments":{"path":"a.py"}},'
+        '{"tool":"read_file","arguments":{"path":"b.py"}}],"rationale":"..."}, '
         '{"action":"run_command","command":"...","rationale":"..."}'
     )
 

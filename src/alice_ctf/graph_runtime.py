@@ -7,6 +7,7 @@ tool completion: a result recorded there survives failure before a checkpoint.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -16,6 +17,8 @@ from pydantic import ValidationError
 
 from .actions import (
     CallToolAction,
+    CallToolsAction,
+    MAX_PARALLEL_TOOL_CALLS,
     RunCommandAction,
     SetPlanAction,
     SubmitFlagAction,
@@ -34,9 +37,16 @@ from .persistence import (
     UncertainToolExecution,
     validate_artifacts,
 )
+from .prompt import MAX_PROMPT_OBSERVATION_CHARS, compact_text
 from .state import ToolRecord
-from .task_context import build_context, export_committed_memory, initialize_memory, observe_tool
-from .tool_protocol import ToolCall
+from .task_context import (
+    build_context,
+    export_committed_memory,
+    initialize_memory,
+    observe_tool,
+    observe_tool_result,
+)
+from .tool_protocol import ToolCall, ToolResult
 
 if TYPE_CHECKING:
     from .loop import AgentLoop, SolveResult
@@ -316,6 +326,11 @@ class GraphRuntime:
             raise EnvironmentMismatchError(
                 "Pending tool call belongs to a different run or workspace."
             )
+        for pending in state.pending_tool_calls:
+            if pending.run_id != state.run_id or pending.workspace_id != state.workspace_id:
+                raise EnvironmentMismatchError(
+                    "Pending tool call belongs to a different run or workspace."
+                )
 
     def message(self, en: str, zh: str) -> str:
         return zh if self.loop.language == "zh" else en
@@ -427,7 +442,7 @@ class GraphRuntime:
             return
         action = loop._legacy_command_action(action)
         state.pending_action = action.model_dump()
-        if isinstance(action, (CallToolAction, RunCommandAction)):
+        if isinstance(action, (CallToolAction, CallToolsAction, RunCommandAction)):
             state.next_node = "prepare_tool"
         elif isinstance(action, SetPlanAction):
             from .loop import plan_from_action
@@ -448,8 +463,47 @@ class GraphRuntime:
             json.dumps(self.loop.state.pending_action, ensure_ascii=False)
         )
 
+    def _tool_is_allowed(self, tool_name: str) -> bool:
+        allowed = getattr(self.loop.tools, "allowed_tools", None)
+        if allowed is not None:
+            return tool_name in allowed
+        return True
+
+    def _tool_is_read_only(self, tool_name: str) -> bool:
+        if not self._tool_is_allowed(tool_name):
+            return False
+        checker = getattr(self.loop.tools, "is_read_only", None)
+        if callable(checker):
+            return bool(checker(tool_name))
+        return any(spec.name == tool_name and spec.read_only for spec in self.loop.tools.specs())
+
+    @staticmethod
+    def _is_valid_command_invocation(tool_name: str, arguments: dict[str, Any]) -> bool:
+        return (
+            tool_name == "run_command"
+            and set(arguments) == {"command"}
+            and isinstance(arguments["command"], str)
+            and bool(arguments["command"])
+        )
+
+    def _partition_tool_waves(self, calls: list[ToolCall]) -> list[tuple[bool, list[ToolCall]]]:
+        """Group consecutive read-only calls into parallel waves while keeping mutations ordered."""
+        waves: list[tuple[bool, list[ToolCall]]] = []
+        for call in calls:
+            read_only = self._tool_is_read_only(call.name)
+            if read_only and waves and waves[-1][0]:
+                waves[-1][1].append(call)
+            else:
+                waves.append((read_only, [call]))
+        return waves
+
     def prepare_tool(self) -> None:
         loop, state, action = self.loop, self.loop.state, self.action()
+        if isinstance(action, CallToolsAction):
+            self._prepare_tool_batch(action)
+            return
+        state.pending_tool_calls = []
+        state.pending_tool_slots = []
         if isinstance(action, RunCommandAction):
             reason = "repeated_command"
             observation = loop._repeated_command_observation(action.command)
@@ -495,8 +549,111 @@ class GraphRuntime:
         loop.logger.log_tool("tool_call", call=call, phase=state.phase, step=state.step)
         state.next_node = "execute_tool"
 
+    def _prepare_tool_batch(self, action: CallToolsAction) -> None:
+        loop, state = self.loop, self.loop.state
+        state.pending_tool_call = None
+        calls: list[ToolCall] = []
+        slots: list[dict[str, Any]] = []
+        skipped_sections: list[str] = []
+        run_command_allowed = self._tool_is_allowed("run_command")
+
+        for index, invocation in enumerate(action.calls):
+            is_command = run_command_allowed and self._is_valid_command_invocation(
+                invocation.tool, invocation.arguments
+            )
+            if is_command:
+                command = invocation.arguments["command"]
+                reason = "repeated_command"
+                observation = loop._repeated_command_observation(command)
+                if observation:
+                    loop.repeated_command_skips += 1
+                else:
+                    observation = loop._passive_inspection_limit_observation(command)
+                    reason = "passive_inspection_streak"
+                if observation:
+                    record = {
+                        "phase": state.phase,
+                        "step": state.step,
+                        "action": "run_command_skipped",
+                        "command": command,
+                        "reason": reason,
+                        "rationale": action.rationale,
+                    }
+                    loop.logger.log("command_skipped", **record)
+                    loop._emit("command_skipped", phase=state.phase, step=state.step)
+                    slots.append({
+                        "index": index,
+                        "tool": "run_command",
+                        "arguments": {"command": command},
+                        "skipped": True,
+                        "reason": reason,
+                        "observation": observation,
+                        "is_command": True,
+                    })
+                    skipped_sections.append(
+                        f"[{index + 1}/{len(action.calls)}] run_command (skipped: {reason})\n{observation}"
+                    )
+                    continue
+                loop._record_command(command)
+
+            call = ToolCall(
+                run_id=state.run_id,
+                workspace_id=state.workspace_id,
+                name=invocation.tool,
+                arguments=invocation.arguments,
+            )
+            calls.append(call)
+            slots.append({
+                "index": index,
+                "tool": invocation.tool,
+                "arguments": invocation.arguments,
+                "call_id": call.call_id,
+                "skipped": False,
+                "is_command": is_command,
+            })
+
+        if not calls:
+            state.pending_tool_calls = []
+            state.pending_tool_slots = []
+            state.last_observation = "\n\n".join(skipped_sections)
+            self.append_history({
+                "phase": state.phase,
+                "step": state.step,
+                "action": "call_tools",
+                "rationale": action.rationale,
+                "calls": [
+                    {
+                        "tool": slot["tool"],
+                        "arguments": slot["arguments"],
+                        "status": "skipped",
+                        "reason": slot["reason"],
+                    }
+                    for slot in slots
+                ],
+                "observation_excerpt": self.excerpt(state.last_observation),
+            })
+            if state.phase == "planning" and loop.repeated_command_skips >= 3:
+                self.fallback(
+                    self.message(
+                        "Planning stopped early because the model repeated the same command.",
+                        "模型反复请求同一命令，规划阶段已提前收敛。",
+                    )
+                )
+            else:
+                state.next_node = "context"
+            return
+
+        state.pending_tool_calls = calls
+        state.pending_tool_slots = slots
+        for call in calls:
+            loop.logger.log_tool("tool_call", call=call, phase=state.phase, step=state.step)
+        state.next_node = "execute_tool"
+
     def execute_tool(self) -> None:
         loop, state, action = self.loop, self.loop.state, self.action()
+        if isinstance(action, CallToolsAction):
+            self._execute_tool_batch(action)
+            return
         call = state.pending_tool_call
         if call is None:
             raise ValueError("execute_tool checkpoint has no pending call")
@@ -529,6 +686,8 @@ class GraphRuntime:
         result = self.ledger.execute(call, lambda: loop.tools.execute(call))
         state.last_tool_result = result
         state.last_tool_call = call
+        state.last_tool_calls = []
+        state.last_tool_results = []
         state.pending_tool_call = None
         state.tool_history.append(
             ToolRecord(
@@ -544,6 +703,84 @@ class GraphRuntime:
         loop.logger.log_tool(
             "tool_result", result=result, phase=state.phase, step=state.step
         )
+        state.next_node = "observe"
+
+    def _execute_tool_batch(self, action: CallToolsAction) -> None:
+        loop, state = self.loop, self.loop.state
+        calls = list(state.pending_tool_calls)
+        if not calls:
+            raise ValueError("execute_tool checkpoint has no pending calls")
+        loop._emit(
+            "tool_batch_start",
+            phase=state.phase,
+            step=state.step,
+            tools=[call.name for call in calls],
+            count=len(calls),
+            rationale=action.rationale,
+        )
+        slot_by_call_id = {
+            slot["call_id"]: slot
+            for slot in state.pending_tool_slots
+            if not slot.get("skipped") and slot.get("call_id")
+        }
+        needs_sandbox_preflight = any(
+            slot_by_call_id.get(call.call_id, {}).get("is_command")
+            and self._tool_is_allowed("run_command")
+            and self.ledger.status(call.call_id) in {None, "prepared"}
+            for call in calls
+        )
+        if needs_sandbox_preflight:
+            manifest = RunManifest.load(loop.logger.run_dir)
+            if hasattr(loop.executor, "ensure_image"):
+                loop.executor.ensure_image()
+            manifest.bind_executor(loop.executor)
+
+        results_by_id: dict[str, ToolResult] = {}
+        for parallel_safe, wave in self._partition_tool_waves(calls):
+            if parallel_safe and len(wave) > 1:
+                max_workers = min(len(wave), MAX_PARALLEL_TOOL_CALLS)
+                pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="alice-tool")
+                futures = [
+                    (call, pool.submit(self.ledger.execute, call, lambda c=call: loop.tools.execute(c)))
+                    for call in wave
+                ]
+                try:
+                    for call, future in futures:
+                        results_by_id[call.call_id] = future.result()
+                except BaseException:
+                    for _, future in futures:
+                        future.cancel()
+                    raise
+                finally:
+                    pool.shutdown(wait=True, cancel_futures=True)
+            else:
+                for call in wave:
+                    results_by_id[call.call_id] = self.ledger.execute(
+                        call, lambda c=call: loop.tools.execute(c)
+                    )
+
+        ordered_results = [results_by_id[call.call_id] for call in calls]
+        for call, result in zip(calls, ordered_results, strict=True):
+            state.tool_history.append(
+                ToolRecord(
+                    call_id=call.call_id,
+                    name=call.name,
+                    phase=state.phase,
+                    step=state.step,
+                    status=result.status,
+                    artifact_ids=[ref.artifact_id for ref in result.artifacts],
+                )
+            )
+            state.artifacts.update({ref.artifact_id: ref for ref in result.artifacts})
+            loop.logger.log_tool(
+                "tool_result", result=result, phase=state.phase, step=state.step
+            )
+
+        state.last_tool_calls = calls
+        state.last_tool_results = ordered_results
+        state.last_tool_call = calls[-1]
+        state.last_tool_result = ordered_results[-1]
+        state.pending_tool_calls = []
         state.next_node = "observe"
 
     def append_history(self, record: dict[str, Any]) -> None:
@@ -615,6 +852,9 @@ class GraphRuntime:
             else:
                 state.next_node = "verify"
             return
+        if isinstance(action, CallToolsAction):
+            self._observe_tool_batch(action)
+            return
         result = state.last_tool_result
         if result is None:
             raise ValueError("observe checkpoint has no tool result")
@@ -649,7 +889,7 @@ class GraphRuntime:
                 "read_artifact",
             }:
                 loop.passive_inspection_streak += 1
-            elif action.tool == "write_file" and result.status == "success":
+            elif action.tool in {"write_file", "edit_file"} and result.status == "success":
                 loop.passive_inspection_streak = 0
             loop._emit(
                 "tool_done",
@@ -758,6 +998,245 @@ class GraphRuntime:
                 )
                 state.last_observation += "\n\n" + loop._environment_issue_warning(issue)
             state.next_node = "verify"
+
+    def _observe_tool_batch(self, action: CallToolsAction) -> None:
+        from .loop import MAX_CONSECUTIVE_ENVIRONMENT_ISSUES, is_passive_inspection_command
+
+        loop, state = self.loop, self.loop.state
+        planning = state.phase == "planning"
+        candidate_step = -state.step if planning else state.step
+        calls_by_id = {call.call_id: call for call in state.last_tool_calls}
+        results_by_id = {result.call_id: result for result in state.last_tool_results}
+        slots = list(state.pending_tool_slots)
+        if not slots and state.last_tool_calls:
+            slots = [
+                {
+                    "index": idx,
+                    "tool": call.name,
+                    "arguments": call.arguments,
+                    "call_id": call.call_id,
+                    "skipped": False,
+                    "is_command": self._is_valid_command_invocation(call.name, call.arguments)
+                    and self._tool_is_allowed("run_command"),
+                }
+                for idx, call in enumerate(state.last_tool_calls)
+            ]
+        if not slots:
+            raise ValueError("observe checkpoint has no batch tool results")
+
+        total = len(slots)
+        per_item_budget = max(2000, MAX_PROMPT_OBSERVATION_CHARS // max(1, total))
+        sections: list[str] = []
+        history_items: list[dict[str, Any]] = []
+        all_candidates: list[Any] = []
+        seen_candidates: set[str] = set()
+        any_command = False
+        has_active = False
+        has_passive = False
+        abort_issue: str | None = None
+        env_warnings: list[str] = []
+
+        for slot in slots:
+            index = int(slot.get("index", 0))
+            if slot.get("skipped"):
+                reason = str(slot.get("reason", "skipped"))
+                obs = str(slot.get("observation", ""))
+                sections.append(f"[{index + 1}/{total}] {slot['tool']} (skipped: {reason})\n{obs}")
+                history_items.append({
+                    "tool": slot["tool"],
+                    "arguments": slot.get("arguments", {}),
+                    "status": "skipped",
+                    "reason": reason,
+                })
+                continue
+
+            call_id = slot["call_id"]
+            call = calls_by_id.get(call_id)
+            result = results_by_id.get(call_id)
+            if call is None or result is None:
+                raise ValueError(f"observe checkpoint missing result for batch call {call_id}")
+            observe_tool_result(loop, call, result)
+
+            if slot.get("is_command"):
+                any_command = True
+                command = str(call.arguments.get("command", ""))
+                output = result.output
+                command_result = CommandResult(
+                    command=command,
+                    exit_code=output.get("exit_code", 124 if result.status == "timeout" else 1),
+                    stdout=output.get("stdout", ""),
+                    stderr=output.get("stderr", result.error.message if result.error else ""),
+                    duration_sec=result.duration_sec,
+                    timed_out=result.status == "timeout",
+                    truncated=result.truncated,
+                    guard_warnings=output.get("guard_warnings"),
+                )
+                artifact_suffix = (
+                    "\nArtifacts (use read_artifact for full output): "
+                    + json.dumps(
+                        [artifact.model_dump(mode="json") for artifact in result.artifacts],
+                        ensure_ascii=False,
+                    )
+                    if result.artifacts
+                    else ""
+                )
+                cmd_obs = command_result.observation() + artifact_suffix
+                issue, abort_for_environment = loop._track_environment_issue(command_result)
+                candidates = loop._collect_command_candidates(
+                    step=candidate_step,
+                    command=command,
+                    stdout=command_result.stdout,
+                    stderr=command_result.stderr,
+                )
+                for candidate in candidates:
+                    if candidate.normalized_value not in seen_candidates:
+                        seen_candidates.add(candidate.normalized_value)
+                        all_candidates.append(candidate)
+                if not is_passive_inspection_command(command):
+                    loop._record_observation_kind(cmd_obs)
+                    has_active = True
+                else:
+                    has_passive = True
+                loop.logger.log(
+                    "planning_command_result" if planning else "command_result",
+                    step=state.step,
+                    action={"action": "run_command", "command": command, "rationale": action.rationale},
+                    result=command_result,
+                    call_id=result.call_id,
+                    detected_flags=[candidate.value for candidate in candidates],
+                    flag_candidates=[candidate.prompt_dict() for candidate in candidates],
+                )
+                loop._emit(
+                    "command_done",
+                    phase=state.phase,
+                    step=state.step,
+                    command=command,
+                    exit_code=command_result.exit_code,
+                    timed_out=command_result.timed_out,
+                    duration_sec=result.duration_sec,
+                    candidate_count=len(candidates),
+                )
+                loop.notebook.record_command(
+                    phase=state.phase,
+                    step=state.step,
+                    command=command,
+                    rationale=action.rationale,
+                    result=command_result,
+                    candidate_values=[candidate.value for candidate in candidates],
+                    environment_issue=issue,
+                )
+                if abort_for_environment and issue and abort_issue is None:
+                    abort_issue = issue
+                elif issue:
+                    loop.logger.log(
+                        "environment_issue_warning",
+                        step=state.step,
+                        streak=loop.environment_issue_streak,
+                        threshold=MAX_CONSECUTIVE_ENVIRONMENT_ISSUES,
+                        reason=issue,
+                    )
+                    env_warnings.append(loop._environment_issue_warning(issue))
+                sections.append(
+                    f"[{index + 1}/{total}] run_command (call_id={result.call_id}, status={result.status})\n"
+                    + compact_text(cmd_obs, per_item_budget)
+                )
+                history_items.append({
+                    "tool": "run_command",
+                    "command": command,
+                    "call_id": result.call_id,
+                    "status": result.status,
+                    "exit_code": command_result.exit_code,
+                    "timed_out": command_result.timed_out,
+                    "artifact_ids": [ref.artifact_id for ref in result.artifacts],
+                    "candidate_count": len(candidates),
+                })
+            else:
+                obs_text = result.observation()
+                tool_record = {
+                    "phase": state.phase,
+                    "step": state.step,
+                    "action": "call_tool",
+                    "tool": call.name,
+                    "arguments": call.arguments,
+                    "call_id": result.call_id,
+                    "status": result.status,
+                    "rationale": action.rationale,
+                    "artifact_ids": [ref.artifact_id for ref in result.artifacts],
+                    "observation_excerpt": self.excerpt(obs_text),
+                }
+                loop.logger.log("tool_observation", **tool_record)
+                loop.notebook.record_tool(
+                    phase=state.phase,
+                    step=state.step,
+                    tool=call.name,
+                    rationale=action.rationale,
+                    result=result,
+                )
+                if call.name in {"write_file", "edit_file"} and result.status == "success":
+                    has_active = True
+                elif call.name in {"list_files", "read_file", "search_files", "read_artifact"}:
+                    has_passive = True
+                loop._emit(
+                    "tool_done",
+                    phase=state.phase,
+                    step=state.step,
+                    tool=call.name,
+                    status=result.status,
+                )
+                sections.append(
+                    f"[{index + 1}/{total}] {call.name} (call_id={result.call_id}, status={result.status})\n"
+                    + compact_text(obs_text, per_item_budget)
+                )
+                history_items.append({
+                    "tool": call.name,
+                    "arguments": call.arguments,
+                    "call_id": result.call_id,
+                    "status": result.status,
+                    "artifact_ids": [ref.artifact_id for ref in result.artifacts],
+                })
+
+        if has_active:
+            loop.passive_inspection_streak = 0
+        elif has_passive:
+            loop.passive_inspection_streak += 1
+
+        combined = "\n\n".join(sections)
+        if all_candidates:
+            combined += (
+                "\n\n"
+                + t(loop.language, "flag_candidates")
+                + "\n"
+                + loop._candidate_summary()
+            )
+        for warning in env_warnings:
+            combined += "\n\n" + warning
+
+        state.last_observation = combined
+        state.validation_candidates = [candidate.normalized_value for candidate in all_candidates]
+        state.pending_tool_slots = []
+        batch_record: dict[str, Any] = {
+            "phase": state.phase,
+            "step": state.step,
+            "action": "call_tools",
+            "rationale": action.rationale,
+            "calls": history_items,
+            "observation_excerpt": self.excerpt(combined),
+        }
+        if planning:
+            batch_record["planning_step"] = state.step
+        self.append_history(batch_record)
+
+        if abort_issue:
+            loop.environment_issue_reason = abort_issue
+            state.finish_status, state.finish_reason, state.next_node = (
+                "environment_error",
+                abort_issue,
+                "finalize",
+            )
+        elif any_command:
+            state.next_node = "verify"
+        else:
+            state.next_node = "context"
 
     def excerpt(self, text: str) -> str:
         from .loop import _observation_excerpt

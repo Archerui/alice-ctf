@@ -120,6 +120,14 @@ class _RestrictedTools:
     def specs(self):
         return [spec for spec in self.delegate.specs() if spec.name in self.allowed_tools]
 
+    def is_read_only(self, name: str) -> bool:
+        if name not in self.allowed_tools:
+            return False
+        checker = getattr(self.delegate, "is_read_only", None)
+        if callable(checker):
+            return bool(checker(name))
+        return any(spec.name == name and spec.read_only for spec in self.specs())
+
     def execute(self, call: ToolCall) -> ToolResult:
         if call.name not in self.allowed_tools:
             return ToolResult(
@@ -205,8 +213,13 @@ class _WorkerGraphRuntime(GraphRuntime):
     def observe(self) -> None:
         super().observe()
         state = self.loop.state
-        if (self.loop.worker_remote_access == "exclusive" and state.last_tool_result is not None
-                and remote_tool_outcome_uncertain(state.last_tool_result)):
+        observed_results = list(state.last_tool_results)
+        if state.last_tool_result is not None and state.last_tool_result not in observed_results:
+            observed_results.append(state.last_tool_result)
+        if (
+            self.loop.worker_remote_access == "exclusive"
+            and any(remote_tool_outcome_uncertain(res) for res in observed_results)
+        ):
             # The tool result is durably recorded, but its remote process or
             # side effects may still be in progress. Do not let this child
             # dispatch another command before the supervisor sees the block.

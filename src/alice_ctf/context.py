@@ -258,11 +258,11 @@ class ContextBuilder:
 
         payload: dict[str, Any] = {
             "plan": plan,
+            "active_skills": projected_skills,
             "key_facts": selected["key_facts"],
             "hypotheses": selected["hypotheses"],
             "failed_attempts": selected["failed_attempts"],
             "stale_memory": selected["stale_memory"],
-            "active_skills": projected_skills,
             "memory_count": len(items),
         }
         if omitted_count:

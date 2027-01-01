@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
 from typing import Any, Iterator, Self
 from uuid import uuid4
 
@@ -48,10 +49,12 @@ class ArtifactStore:
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = Path(os.path.abspath(run_dir))
         self.artifacts_dir = self.run_dir / "artifacts"
+        self._lock = threading.RLock()
         self._check_directories()
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        with self._directory_fd() as directory_fd:
-            self._load_manifest(directory_fd)
+        with self._lock:
+            with self._directory_fd() as directory_fd:
+                self._load_manifest(directory_fd)
 
     def put_text(
         self,
@@ -73,21 +76,23 @@ class ArtifactStore:
             kind=kind,
         )
         filename = f"{artifact_id}.txt"
-        with self._directory_fd() as directory_fd:
-            refs = self._load_manifest(directory_fd)
-            self._write_new_file(directory_fd, filename, data)
-            try:
-                refs[artifact_id] = ref
-                self._write_manifest(directory_fd, refs)
-            except Exception:
-                os.unlink(filename, dir_fd=directory_fd)
-                raise
+        with self._lock:
+            with self._directory_fd() as directory_fd:
+                refs = self._load_manifest(directory_fd)
+                self._write_new_file(directory_fd, filename, data)
+                try:
+                    refs[artifact_id] = ref
+                    self._write_manifest(directory_fd, refs)
+                except Exception:
+                    os.unlink(filename, dir_fd=directory_fd)
+                    raise
         return ref
 
     def get(self, artifact_id: str) -> ArtifactRef:
         self._validate_id(artifact_id)
-        with self._directory_fd() as directory_fd:
-            refs = self._load_manifest(directory_fd)
+        with self._lock:
+            with self._directory_fd() as directory_fd:
+                refs = self._load_manifest(directory_fd)
         if artifact_id not in refs:
             raise KeyError(f"Unknown artifact ID: {artifact_id}")
         return refs[artifact_id]

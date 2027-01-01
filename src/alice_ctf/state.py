@@ -47,8 +47,12 @@ class RunState(BaseModel):
     live_protocol_seen: bool = False
     validated_candidate_revisions: list[tuple[str, int]] = Field(default_factory=list)
     pending_tool_call: ToolCall | None = None
+    pending_tool_calls: list[ToolCall] = Field(default_factory=list)
+    pending_tool_slots: list[dict[str, Any]] = Field(default_factory=list)
     last_tool_result: ToolResult | None = None
     last_tool_call: ToolCall | None = None
+    last_tool_calls: list[ToolCall] = Field(default_factory=list)
+    last_tool_results: list[ToolResult] = Field(default_factory=list)
     challenge_id: str | None = None
     environment_id: str | None = None
     attachment_hashes: dict[str, str] = Field(default_factory=dict)

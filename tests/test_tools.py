@@ -34,10 +34,14 @@ def invoke(registry, name, **arguments):
 
 def test_registry_publishes_strict_real_schemas(registry):
     specs = {spec.name: spec for spec in registry.specs()}
-    assert set(specs) == {"run_command", "list_files", "read_file", "write_file", "search_files", "read_artifact"}
+    assert set(specs) == {
+        "run_command", "list_files", "read_file", "write_file",
+        "edit_file", "search_files", "read_artifact",
+    }
     assert specs["read_file"].input_schema["required"] == ["path"]
     assert specs["read_file"].read_only
     assert not specs["write_file"].read_only
+    assert not specs["edit_file"].read_only
     assert all(spec.input_schema["additionalProperties"] is False for spec in specs.values())
     specs["read_file"].input_schema.clear()
     assert registry.specs()[2].input_schema
@@ -197,3 +201,87 @@ def test_large_search_records_have_full_json_artifact(registry):
 def test_artifact_lookup_does_not_accept_paths_or_unknown_ids(registry):
     assert invoke(registry, "read_artifact", artifact_id="../work/secret").status == "error"
     assert invoke(registry, "read_artifact", artifact_id="0" * 32).status == "error"
+
+
+def test_edit_file_single_multi_and_replace_all(registry):
+    target = registry.work_dir / "solve.py"
+    target.write_text("p = 17\nq = 19\nprint(p, p)\n", encoding="utf-8")
+    os.chmod(target, 0o750)
+
+    edited = invoke(registry, "edit_file", path="/work/solve.py", old_text="q = 19", new_text="q = 23")
+    assert edited.status == "success"
+    assert edited.output["path"] == "solve.py"
+    assert edited.output["replacements"] == 1
+    assert "-q = 19" in edited.output["diff"]
+    assert "+q = 23" in edited.output["diff"]
+    assert (target.stat().st_mode & 0o777) == 0o750
+    assert target.read_text(encoding="utf-8") == "p = 17\nq = 23\nprint(p, p)\n"
+    assert registry.artifact_store.read_text(edited.output["artifact_id"])["text"] == target.read_text(encoding="utf-8")
+    assert not list(registry.work_dir.glob(".alice-edit-*"))
+
+    multi = invoke(
+        registry,
+        "edit_file",
+        path="solve.py",
+        edits=[
+            {"old_text": "p = 17", "new_text": "p = 29"},
+            {"old_text": "p", "new_text": "x", "replace_all": True},
+        ],
+    )
+    assert multi.status == "success"
+    assert multi.output["replacements"] == 5
+    assert target.read_text(encoding="utf-8") == "x = 29\nq = 23\nxrint(x, x)\n"
+
+
+def test_edit_file_is_atomic_on_missing_or_ambiguous_targets(registry):
+    target = registry.work_dir / "chall.py"
+    original = "val = 1\nval = 1\nend = 2\n"
+    target.write_text(original, encoding="utf-8")
+
+    ambiguous = invoke(registry, "edit_file", path="chall.py", old_text="val = 1", new_text="val = 3")
+    assert ambiguous.status == "error"
+    assert ambiguous.error.code == "edit_ambiguous"
+    assert target.read_text(encoding="utf-8") == original
+
+    missing = invoke(registry, "edit_file", path="chall.py", old_text="nonexistent", new_text="x")
+    assert missing.status == "error"
+    assert missing.error.code == "edit_not_found"
+    assert target.read_text(encoding="utf-8") == original
+
+    partial_fail = invoke(
+        registry,
+        "edit_file",
+        path="chall.py",
+        edits=[
+            {"old_text": "end = 2", "new_text": "end = 9"},
+            {"old_text": "missing_line", "new_text": "nope"},
+        ],
+    )
+    assert partial_fail.status == "error"
+    assert partial_fail.error.code == "edit_not_found"
+    assert target.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("arguments", [
+    {"path": "a.py"},
+    {"path": "a.py", "old_text": "x"},
+    {"path": "a.py", "new_text": "y"},
+    {"path": "a.py", "old_text": "x", "new_text": "y", "edits": [{"old_text": "x", "new_text": "y"}]},
+    {"path": "a.py", "replace_all": True, "edits": [{"old_text": "x", "new_text": "y"}]},
+    {"path": "a.py", "edits": []},
+])
+def test_edit_file_rejects_invalid_argument_combinations(registry, arguments):
+    (registry.work_dir / "a.py").write_text("x\n", encoding="utf-8")
+    result = invoke(registry, "edit_file", **arguments)
+    assert result.status == "error"
+    assert result.error.code == "invalid_arguments"
+
+
+def test_edit_file_blocks_symlinks_and_path_escape(registry, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    (registry.work_dir / "link.txt").symlink_to(outside)
+
+    assert invoke(registry, "edit_file", path="link.txt", old_text="secret", new_text="pwn").status == "error"
+    assert invoke(registry, "edit_file", path="../outside.txt", old_text="secret", new_text="pwn").status == "error"
+    assert outside.read_text(encoding="utf-8") == "secret\n"

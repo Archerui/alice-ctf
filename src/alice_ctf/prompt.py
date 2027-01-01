@@ -56,35 +56,39 @@ class PromptBuilder:
                 language_instruction(language),
             ]
         )
-        user = {
-            "challenge": challenge.as_prompt_dict(),
-            "file_tree": file_tree,
-            "plan_execution_policy": plan_execution_policy(language) if active_plan else "",
-            "recent_history": compact_history(history[-self.recent_history_items :]),
-            "last_observation": compact_observation(last_observation),
-            "state_guidance": state_guidance(last_observation, language),
-            "notebook": "" if structured else notebook,
-            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
-            "flag_candidates": compact_candidates(flag_candidates or []),
-            "flag_submission_policy": flag_submission_policy(language),
-            "remaining_steps": remaining_steps,
-            "available_tools": tool_specs or [],
+        # Order keys from static -> semi-static -> volatile to maximize LLM prefix cache hits.
+        user: dict[str, Any] = {
             "allowed_actions": action_schema_hint(),
+            "flag_submission_policy": flag_submission_policy(language),
+            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
+            "available_tools": tool_specs or [],
         }
+        if structured:
+            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
+            user["notebook"] = ""
+        user["challenge"] = challenge.as_prompt_dict()
+        user["file_tree"] = file_tree
         if structured:
             compact_ctx = compact_structured_context(structured_context or {})
             if active_plan is not None and not compact_ctx.get("plan"):
                 user["active_plan"] = plan_prompt_dict(active_plan)
+            user["plan_execution_policy"] = plan_execution_policy(language) if active_plan else ""
             user["structured_context"] = compact_ctx
-            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
         else:
             user["active_plan"] = plan_prompt_dict(active_plan)
+            user["plan_execution_policy"] = plan_execution_policy(language) if active_plan else ""
+            user["notebook"] = notebook
+        user["flag_candidates"] = compact_candidates(flag_candidates or [])
+        user["recent_history"] = compact_history(history[-self.recent_history_items :])
+        user["last_observation"] = compact_observation(last_observation)
+        user["state_guidance"] = state_guidance(last_observation, language)
+        user["remaining_steps"] = remaining_steps
         return [
             {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": solve_user_intro(language)
-                + json.dumps(user, ensure_ascii=False, indent=2),
+                + json.dumps(user, ensure_ascii=False, separators=(",", ":")),
             },
         ]
 
@@ -112,30 +116,34 @@ class PromptBuilder:
                 planning_mode_instruction(language),
             ]
         )
-        user = {
-            "challenge": challenge.as_prompt_dict(),
-            "file_tree": file_tree,
-            "planning_history": compact_history(history[-self.recent_history_items :]),
-            "last_observation": compact_observation(last_observation),
-            "state_guidance": state_guidance(last_observation, language),
-            "notebook": "" if structured else notebook,
-            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
-            "flag_candidates": compact_candidates(flag_candidates or []),
-            "flag_submission_policy": flag_submission_policy(language),
-            "remaining_planning_steps": remaining_planning_steps,
-            "available_tools": tool_specs or [],
+        # Order keys from static -> semi-static -> volatile to maximize LLM prefix cache hits.
+        user: dict[str, Any] = {
             "allowed_actions": planning_action_schema_hint(),
             "planning_goal": planning_goal(language),
+            "flag_submission_policy": flag_submission_policy(language),
+            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
+            "available_tools": tool_specs or [],
         }
         if structured:
-            user["structured_context"] = compact_structured_context(structured_context or {})
             user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
+            user["notebook"] = ""
+        user["challenge"] = challenge.as_prompt_dict()
+        user["file_tree"] = file_tree
+        if structured:
+            user["structured_context"] = compact_structured_context(structured_context or {})
+        else:
+            user["notebook"] = notebook
+        user["flag_candidates"] = compact_candidates(flag_candidates or [])
+        user["planning_history"] = compact_history(history[-self.recent_history_items :])
+        user["last_observation"] = compact_observation(last_observation)
+        user["state_guidance"] = state_guidance(last_observation, language)
+        user["remaining_planning_steps"] = remaining_planning_steps
         return [
             {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": planning_user_intro(language)
-                + json.dumps(user, ensure_ascii=False, indent=2),
+                + json.dumps(user, ensure_ascii=False, separators=(",", ":")),
             },
         ]
 
@@ -167,7 +175,7 @@ def build_candidate_adjudication_messages(
                         "instruction": adjudicator_instruction(language),
                     },
                     ensure_ascii=False,
-                    indent=2,
+                    separators=(",", ":"),
                 )
             ),
         },
@@ -244,7 +252,7 @@ def build_candidate_validation_messages(
                         "instruction": instruction,
                     },
                     ensure_ascii=False,
-                    indent=2,
+                    separators=(",", ":"),
                 )
             ),
         },
@@ -302,6 +310,26 @@ def compact_history(history: list[dict[str, Any]], max_command_chars: int = 500)
             if compacted_arguments != arguments:
                 copy["arguments"] = compacted_arguments
                 copy["arguments_truncated_for_prompt"] = True
+        calls = copy.get("calls")
+        if copy.get("action") == "call_tools" and isinstance(calls, list):
+            compacted_calls = []
+            for sub in calls:
+                if not isinstance(sub, dict):
+                    compacted_calls.append(sub)
+                    continue
+                sub_copy = dict(sub)
+                sub_cmd = sub_copy.get("command")
+                if isinstance(sub_cmd, str) and len(sub_cmd) > max_command_chars:
+                    sub_copy["command"] = compact_command(sub_cmd, max_command_chars)
+                    sub_copy["command_truncated_for_prompt"] = True
+                sub_args = sub_copy.get("arguments")
+                if isinstance(sub_args, dict):
+                    compacted_sub_args = compact_tool_arguments(sub_args, max_command_chars)
+                    if compacted_sub_args != sub_args:
+                        sub_copy["arguments"] = compacted_sub_args
+                        sub_copy["arguments_truncated_for_prompt"] = True
+                compacted_calls.append(sub_copy)
+            copy["calls"] = compacted_calls
         compacted.append(copy)
     return compacted
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import os
 import stat
 import time
@@ -95,6 +96,39 @@ class WriteFileOutput(ToolModel):
     path: str
     size_bytes: int
     replaced: bool
+    artifact_id: str
+
+
+class EditOperation(ToolModel):
+    old_text: str = Field(min_length=1, max_length=MAX_FILE_BYTES)
+    new_text: str = Field(max_length=MAX_FILE_BYTES)
+    replace_all: bool = False
+
+
+class EditFileInput(ToolModel):
+    path: str = Field(min_length=1, max_length=4096)
+    old_text: str | None = Field(default=None, min_length=1, max_length=MAX_FILE_BYTES)
+    new_text: str | None = Field(default=None, max_length=MAX_FILE_BYTES)
+    replace_all: bool = False
+    edits: list[EditOperation] | None = Field(default=None, min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def valid_edit_spec(self) -> EditFileInput:
+        if self.edits is not None:
+            if self.old_text is not None or self.new_text is not None or self.replace_all:
+                raise ValueError("Specify either edits or old_text/new_text, not both")
+            return self
+        if self.old_text is None or self.new_text is None:
+            raise ValueError("Provide old_text and new_text, or a non-empty edits list")
+        return self
+
+
+class EditFileOutput(ToolModel):
+    path: str
+    replacements: int
+    size_bytes: int
+    diff: str
+    truncated: bool = False
     artifact_id: str
 
 
@@ -207,6 +241,13 @@ class ToolRegistry:
             WriteFileInput, WriteFileOutput, self._write_file, False,
         )
         self.register(
+            "edit_file", "Apply exact local text replacements atomically to an existing "
+            "UTF-8 file under /work (up to 2 MiB). Provide old_text/new_text (unique match "
+            "unless replace_all=true) or an ordered edits list. Fails cleanly without "
+            "modifying the file if any target is missing or ambiguous.",
+            EditFileInput, EditFileOutput, self._edit_file, False,
+        )
+        self.register(
             "search_files", "Search UTF-8 files for a literal substring, with bounded "
             "depth, scanned files, matches, and 16 MiB total input. "
             "Binary and oversized files are skipped.",
@@ -242,6 +283,10 @@ class ToolRegistry:
 
     def specs(self) -> list[ToolSpec]:
         return [registered.spec.model_copy(deep=True) for registered in self._tools.values()]
+
+    def is_read_only(self, name: str) -> bool:
+        registered = self._tools.get(name)
+        return bool(registered and registered.spec.read_only)
 
     def execute(self, call: ToolCall) -> ToolResult:
         started = time.monotonic()
@@ -540,6 +585,91 @@ class ToolRegistry:
             artifact_id=reference.artifact_id,
         )
         return ToolExecution(output, [reference])
+
+    def _edit_file(self, args: EditFileInput, call: ToolCall) -> ToolExecution:
+        parts = self._parts(args.path)
+        if not parts:
+            raise ToolFailure("invalid_path", "A file path is required")
+        original = self._read_text(parts)
+        rel_path = "/".join(parts)
+        operations = (
+            list(args.edits)
+            if args.edits is not None
+            else [
+                EditOperation(
+                    old_text=args.old_text or "",
+                    new_text=args.new_text if args.new_text is not None else "",
+                    replace_all=args.replace_all,
+                )
+            ]
+        )
+        updated = original
+        total_replacements = 0
+        for index, op in enumerate(operations, 1):
+            count = updated.count(op.old_text)
+            if count == 0:
+                raise ToolFailure(
+                    "edit_not_found",
+                    f"Edit {index} target text was not found in {rel_path}; no changes were written",
+                )
+            if not op.replace_all and count > 1:
+                raise ToolFailure(
+                    "edit_ambiguous",
+                    f"Edit {index} matched {count} times in {rel_path}; provide more surrounding context or set replace_all=true",
+                )
+            if op.replace_all:
+                updated = updated.replace(op.old_text, op.new_text)
+                total_replacements += count
+            else:
+                updated = updated.replace(op.old_text, op.new_text, 1)
+                total_replacements += 1
+
+        data = updated.encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise ToolFailure("file_too_large", "Edited file exceeds the 2 MiB text limit")
+
+        with self._directory(parts[:-1]) as parent:
+            metadata = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ToolFailure("unsafe_file", "Only regular files may be edited")
+            temporary = f".alice-edit-{uuid4().hex}"
+            descriptor = os.open(
+                temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o644, dir_fd=parent,
+            )
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    os.fchmod(handle.fileno(), metadata.st_mode & 0o777)
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+
+        diff_text = "".join(
+            difflib.unified_diff(
+                original.splitlines(keepends=True),
+                updated.splitlines(keepends=True),
+                fromfile=f"a/{rel_path}",
+                tofile=f"b/{rel_path}",
+                n=3,
+            )
+        )
+        diff_preview, diff_truncated = self._preview(diff_text)
+        reference = self._save(updated, call, "edited_file")
+        output = EditFileOutput(
+            path=rel_path,
+            replacements=total_replacements,
+            size_bytes=len(data),
+            diff=diff_preview,
+            truncated=diff_truncated,
+            artifact_id=reference.artifact_id,
+        )
+        return ToolExecution(output, [reference], truncated=diff_truncated)
 
     def _search_files(self, args: SearchFilesInput, call: ToolCall) -> ToolExecution:
         parts = self._parts(args.path)
