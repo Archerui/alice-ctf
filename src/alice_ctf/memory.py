@@ -265,10 +265,7 @@ class MemoryManager:
                     source_run_id=self.run_id,
                 ))
         failed = result.status != "success" or result.output.get("exit_code", 0) not in (0, None)
-        rendered = json.dumps(result.output, ensure_ascii=False, sort_keys=True)
-        if len(rendered) > 16000:
-            rendered = rendered[:16000] + "\n[observation excerpt; read referenced artifacts for complete output]"
-        detail = result.error.message if result.error else rendered
+        detail = _summarize_tool_observation(call, result)
         return self.apply_item(MemoryItem(
             id=stable_memory_id(self.run_id, call.call_id, "observe"),
             kind="failed_attempt" if failed else "fact",
@@ -369,6 +366,128 @@ class MemoryArchive:
 
 def stable_memory_id(run_id: str, call_id: str, intent: str) -> str:
     return "mem_" + hashlib.sha256(f"{run_id}\0{call_id}\0{intent}".encode()).hexdigest()[:24]
+
+
+MAX_TOOL_OBSERVATION_MEMORY_CHARS = 1200
+
+
+def _clip_head_tail(text: str, max_chars: int) -> str:
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 40:
+        return text[:max_chars]
+    marker = " ...[excerpt]... "
+    keep = max_chars - len(marker)
+    head = keep // 2
+    tail = keep - head
+    return text[:head].rstrip() + marker + text[-tail:].lstrip()
+
+
+def _summarize_tool_observation(
+    call: ToolCall,
+    result: ToolResult,
+    max_chars: int = MAX_TOOL_OBSERVATION_MEMORY_CHARS,
+) -> str:
+    """Keep tool memory entries indexed and concise; full text lives in artifacts."""
+    output = result.output if isinstance(result.output, dict) else {}
+    parts: list[str] = []
+    if result.error:
+        parts.append(result.error.message)
+
+    name = call.name
+    if name == "run_command":
+        command = output.get("command") or call.arguments.get("command") or ""
+        if command:
+            parts.append(f"cmd={_clip_head_tail(' '.join(str(command).split()), 180)}")
+        if "exit_code" in output:
+            parts.append(f"exit={output['exit_code']}")
+        if output.get("timed_out"):
+            parts.append("timed_out=true")
+        stdout = str(output.get("stdout") or "").strip()
+        stderr = str(output.get("stderr") or "").strip()
+        if stdout:
+            parts.append(f"stdout={_clip_head_tail(stdout, 500)}")
+        if stderr:
+            parts.append(f"stderr={_clip_head_tail(stderr, 300)}")
+        artifact_ids = [
+            f"{label}={output[key]}"
+            for label, key in (("stdout_artifact", "stdout_artifact_id"), ("stderr_artifact", "stderr_artifact_id"))
+            if output.get(key)
+        ]
+        if artifact_ids:
+            parts.append(" ".join(artifact_ids))
+    elif name == "read_file":
+        path = output.get("path") or call.arguments.get("path") or ""
+        if path:
+            parts.append(f"path={path}")
+        if "start_line" in output and "end_line" in output:
+            total = output.get("total_lines")
+            span = f"{output['start_line']}-{output['end_line']}"
+            parts.append(f"lines={span}/{total}" if total is not None else f"lines={span}")
+        body = output.get("content") if "content" in output else output.get("text")
+        if body:
+            parts.append(f"preview={_clip_head_tail(str(body), 350)}")
+        if output.get("content_artifact_id"):
+            parts.append(f"artifact={output['content_artifact_id']}")
+    elif name == "write_file":
+        path = output.get("path") or call.arguments.get("path") or ""
+        if path:
+            parts.append(f"path={path}")
+        if "size_bytes" in output:
+            parts.append(f"size_bytes={output['size_bytes']}")
+        if "replaced" in output:
+            parts.append(f"replaced={str(bool(output['replaced'])).lower()}")
+        if output.get("artifact_id"):
+            parts.append(f"artifact={output['artifact_id']}")
+    elif name == "list_files":
+        path = output.get("path") or call.arguments.get("path") or "."
+        entries = output.get("entries")
+        parts.append(f"path={path}")
+        if isinstance(entries, list):
+            sample = ", ".join(
+                str(entry.get("path", "")) for entry in entries[:10] if isinstance(entry, dict)
+            )
+            parts.append(f"entries={len(entries)}")
+            if sample:
+                parts.append(f"sample=[{sample}]")
+        if output.get("truncated"):
+            parts.append("truncated=true")
+        if output.get("output_artifact_id"):
+            parts.append(f"artifact={output['output_artifact_id']}")
+    elif name == "search_files":
+        query = output.get("query") or call.arguments.get("query") or ""
+        matches = output.get("matches")
+        if query:
+            parts.append(f"query={_clip_head_tail(str(query), 120)}")
+        if isinstance(matches, list):
+            parts.append(f"matches={len(matches)}")
+            sample = "; ".join(
+                f"{m.get('path')}:{m.get('line_number')}:{_clip_head_tail(str(m.get('text', '')), 70)}"
+                for m in matches[:5]
+                if isinstance(m, dict)
+            )
+            if sample:
+                parts.append(f"sample=[{sample}]")
+        if output.get("truncated"):
+            parts.append("truncated=true")
+        if output.get("output_artifact_id"):
+            parts.append(f"artifact={output['output_artifact_id']}")
+    elif name == "read_artifact":
+        if output.get("artifact_id"):
+            parts.append(f"artifact={output['artifact_id']}")
+        if "offset" in output and "total_chars" in output:
+            parts.append(f"offset={output['offset']}/{output['total_chars']}")
+        if output.get("text"):
+            parts.append(f"preview={_clip_head_tail(str(output['text']), 400)}")
+    elif not result.error and output:
+        parts.append(json.dumps(output, ensure_ascii=False, sort_keys=True))
+
+    summary = "; ".join(part for part in parts if part) or "(no output)"
+    if len(summary) > max_chars:
+        suffix = "\n[observation excerpt; read referenced artifacts for complete output]"
+        summary = _clip_head_tail(summary, max(120, max_chars - len(suffix))) + suffix
+    return summary
 
 
 def atomic_memory_write(path: Path, payload: dict[str, Any]) -> None:

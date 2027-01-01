@@ -254,3 +254,48 @@ def test_successful_knowledge_and_memory_tools_do_not_duplicate_observations(too
     result = ToolResult(call_id=call.call_id, tool_name=tool, status="success", output={})
     assert memory.observe(call, result) is None
     assert memory.items == []
+
+
+def test_large_tool_outputs_are_summarized_compactly_with_artifact_refs() -> None:
+    memory = manager()
+    cmd_call = ToolCall(
+        run_id="run-a", workspace_id="work", call_id="cmd-1", name="run_command",
+        arguments={"command": "python3 solve.py"},
+    )
+    cmd_result = ToolResult(
+        call_id="cmd-1", tool_name="run_command", status="success",
+        output={
+            "command": "python3 solve.py",
+            "exit_code": 0,
+            "stdout": "START_MARKER\n" + ("A" * 30000) + "\nEND_MARKER",
+            "stderr": "WARN_MARKER\n" + ("B" * 10000),
+            "stdout_artifact_id": "a" * 32,
+            "stderr_artifact_id": "b" * 32,
+        },
+    )
+    cmd_item = memory.observe(cmd_call, cmd_result, step=1)
+    assert len(cmd_item.text) <= 1350
+    assert "START_MARKER" in cmd_item.text
+    assert "END_MARKER" in cmd_item.text
+    assert "a" * 32 in cmd_item.text
+
+    read_call = ToolCall(
+        run_id="run-a", workspace_id="work", call_id="read-1", name="read_file",
+        arguments={"path": "chall.py"},
+    )
+    read_result = ToolResult(
+        call_id="read-1", tool_name="read_file", status="success",
+        output={
+            "path": "chall.py",
+            "start_line": 1,
+            "end_line": 200,
+            "total_lines": 500,
+            "content": "def encrypt():\n" + ("x = 1\n" * 4000),
+            "content_artifact_id": "c" * 32,
+        },
+    )
+    read_item = memory.observe(read_call, read_result, step=2)
+    assert len(read_item.text) <= 1350
+    assert "path=chall.py" in read_item.text
+    assert "lines=1-200/500" in read_item.text
+    assert "c" * 32 in read_item.text

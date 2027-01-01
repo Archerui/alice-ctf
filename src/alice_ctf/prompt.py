@@ -24,6 +24,8 @@ from .validation import candidate_validation_schema_hint
 
 PROMPT_PACKAGE = "alice_ctf.prompts"
 SKILLS_PACKAGE = "alice_ctf.prompts.skills"
+MAX_PROMPT_OBSERVATION_CHARS = 20000
+_DUPLICATE_CONTEXT_KEYS = frozenset({"goal", "recent_observations", "last_observation", "evidence_policy"})
 
 
 @dataclass
@@ -57,10 +59,9 @@ class PromptBuilder:
         user = {
             "challenge": challenge.as_prompt_dict(),
             "file_tree": file_tree,
-            "active_plan": plan_prompt_dict(active_plan),
             "plan_execution_policy": plan_execution_policy(language) if active_plan else "",
             "recent_history": compact_history(history[-self.recent_history_items :]),
-            "last_observation": last_observation,
+            "last_observation": compact_observation(last_observation),
             "state_guidance": state_guidance(last_observation, language),
             "notebook": "" if structured else notebook,
             "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
@@ -71,8 +72,13 @@ class PromptBuilder:
             "allowed_actions": action_schema_hint(),
         }
         if structured:
-            user["structured_context"] = structured_context or {}
-            user["skill_catalog"] = skill_catalog or []
+            compact_ctx = compact_structured_context(structured_context or {})
+            if active_plan is not None and not compact_ctx.get("plan"):
+                user["active_plan"] = plan_prompt_dict(active_plan)
+            user["structured_context"] = compact_ctx
+            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
+        else:
+            user["active_plan"] = plan_prompt_dict(active_plan)
         return [
             {"role": "system", "content": system},
             {
@@ -110,7 +116,7 @@ class PromptBuilder:
             "challenge": challenge.as_prompt_dict(),
             "file_tree": file_tree,
             "planning_history": compact_history(history[-self.recent_history_items :]),
-            "last_observation": last_observation,
+            "last_observation": compact_observation(last_observation),
             "state_guidance": state_guidance(last_observation, language),
             "notebook": "" if structured else notebook,
             "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
@@ -122,8 +128,8 @@ class PromptBuilder:
             "planning_goal": planning_goal(language),
         }
         if structured:
-            user["structured_context"] = structured_context or {}
-            user["skill_catalog"] = skill_catalog or []
+            user["structured_context"] = compact_structured_context(structured_context or {})
+            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
         return [
             {"role": "system", "content": system},
             {
@@ -156,7 +162,7 @@ def build_candidate_adjudication_messages(
                         "challenge": challenge.as_prompt_dict(),
                         "flag_candidates": compact_candidates(candidates),
                         "recent_history": compact_history(history[-8:]),
-                        "last_observation": last_observation,
+                        "last_observation": compact_observation(last_observation),
                         "flag_submission_policy": flag_submission_policy(language),
                         "instruction": adjudicator_instruction(language),
                     },
@@ -234,7 +240,7 @@ def build_candidate_validation_messages(
                         "target_candidate": compact_candidate(candidate),
                         "all_candidates": compact_candidates(candidates),
                         "recent_history": compact_history(history[-8:]),
-                        "last_observation": last_observation,
+                        "last_observation": compact_observation(last_observation),
                         "instruction": instruction,
                     },
                     ensure_ascii=False,
@@ -379,6 +385,42 @@ def compact_text(text: str, max_chars: int) -> str:
     head = text[: max_chars // 2].rstrip()
     tail = text[-max_chars // 2 :].lstrip()
     return f"{head}\n...[truncated]...\n{tail}"
+
+
+def compact_observation(text: str, max_chars: int = MAX_PROMPT_OBSERVATION_CHARS) -> str:
+    """Keep head and tail (including artifact IDs and flag candidates) within budget."""
+    if not isinstance(text, str) or len(text) <= max_chars:
+        return text
+    marker = (
+        f"\n...[observation middle omitted to fit {max_chars} chars; "
+        "use read_artifact on the artifact ID(s) below for full output]...\n"
+    )
+    keep = max(200, max_chars - len(marker))
+    head = keep // 2
+    tail = keep - head
+    return text[:head].rstrip() + marker + text[-tail:].lstrip()
+
+
+def compact_structured_context(context: dict[str, Any]) -> dict[str, Any]:
+    """Strip frame fields already provided at top level without mutating the input."""
+    return {key: value for key, value in context.items() if key not in _DUPLICATE_CONTEXT_KEYS}
+
+
+def compact_skill_catalog(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only routing metadata for each skill in the prompt catalog."""
+    compacted: list[dict[str, Any]] = []
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        item: dict[str, Any] = {}
+        for key in ("id", "category", "description"):
+            if key in entry and entry[key] not in (None, ""):
+                item[key] = entry[key]
+        title = entry.get("title")
+        if title and title != entry.get("id"):
+            item["title"] = title
+        compacted.append(item or dict(entry))
+    return compacted
 
 
 def skill_for_category(category: Category) -> str:

@@ -313,3 +313,66 @@ def test_structured_prompt_loads_only_catalog_and_active_skills(planning: bool) 
     assert payload["structured_context"]["active_skills"][0]["body"] == "loaded skill content"
     assert payload["skill_catalog"][0]["description"] == "RSA inspection"
     assert "load_skill" in payload["notebook_policy"]
+
+
+def test_structured_prompt_deduplicates_frame_caps_observation_and_compacts_catalog() -> None:
+    builder = PromptBuilder()
+    plan = PlanResult(summary="Plan", chosen_strategy="Coppersmith", steps=["run"], alternatives=[])
+    long_obs = (
+        "HEAD_OBSERVATION\n"
+        + ("M" * 40000)
+        + "\nArtifacts (use read_artifact for full output): [{\"artifact_id\": \""
+        + ("a" * 32)
+        + "\"}]\nFlag candidates:\n- flag{tail_visible}"
+    )
+    structured_ctx = {
+        "goal": {"name": "rsa"},
+        "plan": {"summary": "Plan", "chosen_strategy": "Coppersmith", "steps": ["run"], "alternatives": []},
+        "key_facts": [{"id": "m1", "text": "n=17"}],
+        "recent_observations": [{"command": "huge"}],
+        "last_observation": long_obs,
+        "evidence_policy": "duplicate policy",
+    }
+    catalog = [
+        {
+            "id": "lattice-cryptanalysis",
+            "name": "lattice-cryptanalysis",
+            "title": "lattice-cryptanalysis",
+            "category": "crypto",
+            "description": "LLL/BKZ/Coppersmith",
+            "summary": "LLL/BKZ/Coppersmith",
+            "source": {"sha256": "f" * 64},
+        }
+    ]
+
+    messages = builder.build_messages(
+        challenge=Challenge(name="rsa", category=Category.CRYPTO),
+        file_tree="chall.py",
+        history=[],
+        last_observation=long_obs,
+        remaining_steps=5,
+        active_plan=plan,
+        structured_context=structured_ctx,
+        skill_catalog=catalog,
+    )
+    payload = json.loads(messages[1]["content"][messages[1]["content"].index("{"):])
+
+    # Duplicate frame fields are removed from structured_context without mutating caller input.
+    assert "goal" not in payload["structured_context"]
+    assert "recent_observations" not in payload["structured_context"]
+    assert "last_observation" not in payload["structured_context"]
+    assert "evidence_policy" not in payload["structured_context"]
+    assert "active_plan" not in payload
+    assert payload["structured_context"]["plan"]["chosen_strategy"] == "Coppersmith"
+    assert "last_observation" in structured_ctx
+
+    # Long last_observation is head+tail capped while keeping artifact IDs and candidates at the tail.
+    assert len(payload["last_observation"]) <= 20000
+    assert "HEAD_OBSERVATION" in payload["last_observation"]
+    assert ("a" * 32) in payload["last_observation"]
+    assert "flag{tail_visible}" in payload["last_observation"]
+
+    # Skill catalog drops duplicate summary/source/sha256 metadata.
+    assert payload["skill_catalog"] == [
+        {"id": "lattice-cryptanalysis", "category": "crypto", "description": "LLL/BKZ/Coppersmith"}
+    ]

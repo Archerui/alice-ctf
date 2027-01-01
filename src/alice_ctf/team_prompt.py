@@ -9,7 +9,12 @@ from pydantic import BaseModel
 
 from .config import Language
 from .i18n import language_instruction
-from .prompt import compact_history
+from .prompt import (
+    compact_history,
+    compact_observation,
+    compact_skill_catalog,
+    compact_structured_context,
+)
 from .schema import Challenge
 from .team_protocol import (
     Subtask,
@@ -103,10 +108,10 @@ def build_supervisor_messages(
             "verification_results": _reports(verification_results or [], VerificationResult),
             "shared_facts": shared_facts or [],
             "recent_decisions": compact_history((history or [])[-6:]),
-            "last_observation": last_observation,
+            "last_observation": compact_observation(last_observation),
             "remaining_rounds": remaining_rounds,
             "max_workers": max_workers,
-            "skill_catalog": skill_catalog or [],
+            "skill_catalog": compact_skill_catalog(skill_catalog or []),
             "allowed_actions": supervisor_action_schema_hint(),
         },
         language,
@@ -126,10 +131,10 @@ def _worker_payload(
         "subtask": task.model_dump(mode="json"),
         "current_run_id": run_id,
         "file_tree": file_tree,
-        "structured_context": structured_context or {},
-        "skill_catalog": skill_catalog or [],
+        "structured_context": compact_structured_context(structured_context or {}),
+        "skill_catalog": compact_skill_catalog(skill_catalog or []),
         "recent_history": compact_history(history[-6:]),
-        "last_observation": last_observation,
+        "last_observation": compact_observation(last_observation),
         "remaining_steps": remaining_steps,
         "available_tools": [spec for spec in (tool_specs or []) if spec.get("name") in task.allowed_tools],
         "evidence_policy": (
