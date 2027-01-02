@@ -71,12 +71,17 @@ def memory_manager(loop: AgentLoop) -> MemoryManager:
     )
 
 
-def build_context(loop: AgentLoop, *, include_frame: bool = False) -> dict[str, Any]:
+def build_context(
+    loop: AgentLoop,
+    *,
+    include_frame: bool = False,
+    exclude_auto_step: int | None = None,
+) -> dict[str, Any]:
     return ContextBuilder().build(
         challenge=loop.challenge, plan=loop.current_plan, memory=memory_manager(loop),
         active_skills=list(loop.state.active_skills.values()),
         history=loop.state.history, last_observation=loop.state.last_observation,
-        include_frame=include_frame,
+        include_frame=include_frame, exclude_auto_step=exclude_auto_step,
     )
 
 
@@ -102,8 +107,7 @@ def observe_tool_result(loop: AgentLoop, call: ToolCall, result: ToolResult) -> 
         elif call.name == "load_skill":
             payload = result.output["skill"]
             key = payload["id"] + (":" + payload["resource"] if payload.get("resource") else "")
-            # Move reloaded skills to the most-recently-used position.
-            state.active_skills.pop(key, None)
+            # Preserve insertion order for prefix-cache stability when refreshing a skill.
             state.active_skills[key] = payload
         elif call.name == "search_skills":
             state.knowledge_queries.append({

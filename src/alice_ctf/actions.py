@@ -64,7 +64,7 @@ ACTION_ADAPTER = TypeAdapter(AgentAction)
 
 _DSML_TAG = r"(?:\uff5c|\|)+DSML(?:\uff5c|\|)+"
 _DSML_INVOKE_RE = re.compile(
-    rf"<{_DSML_TAG}\s+invoke\s+name=\"([^\"]+)\"\s*>(.*?)</{_DSML_TAG}\s+invoke\s*>",
+    rf"<{_DSML_TAG}\s+invoke\s+name=\"([^\"]+)\"\s*>(.*?)(?:</{_DSML_TAG}\s+(?:invoke|calls)\s*>|(?=<{_DSML_TAG}\s+invoke\b)|\Z)",
     re.DOTALL,
 )
 _DSML_PARAM_RE = re.compile(

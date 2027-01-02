@@ -3,6 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from alice_ctf.prompt import parse_sections
 from alice_ctf.schema import Challenge
 from alice_ctf.team_prompt import (
     build_solver_messages,
@@ -34,15 +35,16 @@ def test_supervisor_sees_structured_reports_and_owns_global_plan() -> None:
         challenge=Challenge(name="crypto"), plan="Compare factorization hypotheses",
         worker_results=[worker_result()], max_workers=2, remaining_rounds=3,
     )
-    payload = json.loads(messages[1]["content"])
-    assert payload["global_plan"] == "Compare factorization hypotheses"
-    assert payload["worker_results"][0]["candidate_flags"] == ["flag{candidate}"]
-    assert payload["max_workers"] == 2
-    assert "history" not in payload["worker_results"][0]
+    sections = parse_sections(messages[1]["content"])
+    results = json.loads(sections["worker_results"])
+    assert sections["global_plan"] == "Compare factorization hypotheses"
+    assert results[0]["candidate_flags"] == ["flag{candidate}"]
+    assert sections["max_workers"] == "2"
+    assert "history" not in results[0]
     assert "cannot execute tools" in messages[0]["content"]
     assert "independent verification" in messages[0]["content"]
-    assert '"action":"dispatch"' in payload["allowed_actions"]
-    assert '"action":"verify"' in payload["allowed_actions"]
+    assert '"action":"dispatch"' in sections["allowed_actions"]
+    assert '"action":"verify"' in sections["allowed_actions"]
 
 
 def test_supervisor_prompt_rejects_accidental_private_worker_transcript() -> None:
@@ -60,13 +62,13 @@ def test_solver_prompt_limits_tools_and_keeps_role_actions_separate() -> None:
         structured_context={"key_facts": [{"text": "n observed", "status": "observed"}]},
         skill_catalog=[{"id": "rsa-factorization", "description": "RSA methods"}],
     )
-    payload = json.loads(messages[1]["content"])
-    assert payload["role"] == "solver"
-    assert payload["current_run_id"] == "verifier-run"
-    assert [tool["name"] for tool in payload["available_tools"]] == ["read_file", "run_command"]
-    assert payload["structured_context"]["key_facts"][0]["text"] == "n observed"
-    assert "finish_worker" in payload["allowed_actions"]
-    assert "finish_verification" not in payload["allowed_actions"]
+    sections = parse_sections(messages[1]["content"])
+    assert sections["role"] == "solver"
+    assert sections["current_run_id"] == "verifier-run"
+    assert [tool["name"] for tool in json.loads(sections["available_tools"])] == ["read_file", "run_command"]
+    assert json.loads(sections["structured_memory"])["key_facts"][0]["text"] == "n observed"
+    assert "finish_worker" in sections["allowed_actions"]
+    assert "finish_verification" not in sections["allowed_actions"]
     assert "cannot change the global plan" in messages[0]["content"]
 
 
@@ -76,17 +78,19 @@ def test_verifier_uses_its_own_history_and_requires_discriminating_check() -> No
     messages = build_verifier_messages(
         **kwargs, worker_results=[worker_result()], verification_goal="Check whether p divides n",
     )
-    payload = json.loads(messages[1]["content"])
-    assert payload["role"] == "verifier"
-    assert payload["verification_goal"] == "Check whether p divides n"
-    assert payload["worker_results"][0]["run_id"] == "solver-run"
-    assert payload["current_run_id"] == "verifier-run"
-    assert len(payload["recent_history"]) == 6
-    assert all(item["call_id"].startswith("verifier-call-") for item in payload["recent_history"])
+    sections = parse_sections(messages[1]["content"])
+    history = json.loads(sections["recent_history"])
+    worker_results = json.loads(sections["worker_results"])
+    assert sections["role"] == "verifier"
+    assert sections["verification_goal"] == "Check whether p divides n"
+    assert worker_results[0]["run_id"] == "solver-run"
+    assert sections["current_run_id"] == "verifier-run"
+    assert len(history) == 6
+    assert all(item["call_id"].startswith("verifier-call-") for item in history)
     assert "echoing a candidate" in messages[0]["content"]
     assert "actually execute a check" in messages[0]["content"]
     assert "not scoreboard acceptance" in messages[0]["content"]
-    assert "finish_verification" in payload["allowed_actions"]
+    assert "finish_verification" in sections["allowed_actions"]
 
 
 def test_roles_keep_language_instruction_and_treat_peer_content_as_data() -> None:
@@ -109,16 +113,17 @@ def test_worker_prompt_deduplicates_structured_context_and_caps_observation() ->
         },
         skill_catalog=[{"id": "crypto", "category": "crypto", "description": "Crypto", "summary": "Crypto", "source": {"sha256": "0" * 64}}],
     )
-    payload = json.loads(messages[1]["content"])
-    assert "goal" not in payload["structured_context"]
-    assert "recent_observations" not in payload["structured_context"]
-    assert "last_observation" not in payload["structured_context"]
-    assert len(payload["last_observation"]) <= 20000
-    assert "START" in payload["last_observation"] and "TAIL_ARTIFACT_ID" in payload["last_observation"]
-    assert payload["skill_catalog"] == [{"id": "crypto", "category": "crypto", "description": "Crypto"}]
+    sections = parse_sections(messages[1]["content"])
+    memory = json.loads(sections["structured_memory"])
+    assert "goal" not in memory
+    assert "recent_observations" not in memory
+    assert "last_observation" not in memory
+    assert len(sections["last_observation"]) <= 10000
+    assert "START" in sections["last_observation"] and "TAIL_ARTIFACT_ID" in sections["last_observation"]
+    assert json.loads(sections["skill_catalog"]) == [{"id": "crypto", "category": "crypto", "description": "Crypto"}]
 
 
-def test_team_prompts_keep_static_prefix_identical_across_steps() -> None:
+def test_team_prompts_keep_static_prefix_identical_across_steps_and_share_challenge_prefix() -> None:
     kwargs = worker_kwargs()
     tool_specs = [{"name": "run_command", "description": "Run"}, {"name": "read_file", "description": "Read"}]
     catalog = [{"id": "crypto", "category": "crypto", "description": "Crypto"}]
@@ -134,8 +139,16 @@ def test_team_prompts_keep_static_prefix_identical_across_steps() -> None:
     assert v1[0]["content"] == v2[0]["content"]
     u1, u2 = v1[1]["content"], v2[1]["content"]
     assert '\n  "challenge":' not in u1
-    marker = '"file_tree":"input.json\\ncheck.py"'
+    marker = "<initial_files>\ninput.json\ncheck.py\n</initial_files>"
     assert marker in u1 and marker in u2
     end = u1.index(marker) + len(marker)
     assert u1[:end] == u2[:end]
-    assert u1.index('"available_tools"') < u1.index('"worker_results"') < u1.index('"last_observation"') < u1.index('"remaining_steps"')
+    # Shared cross-worker context (challenge + skill_catalog) comes before role-specific tools & subtask.
+    assert u1.index("<evidence_policy>") < u1.index("<challenge>") < u1.index("<skill_catalog>") < u1.index("<available_tools>") < u1.index("<worker_results>") < u1.index("<last_observation>") < u1.index("<status>")
+    # Different workers share the exact leading user prefix through skill_catalog.
+    s1 = build_solver_messages(
+        **kwargs, tool_specs=[{"name": "read_file", "description": "Read"}],
+        skill_catalog=catalog, structured_context={"key_facts": []},
+    )
+    shared_end = u1.index("</skill_catalog>") + len("</skill_catalog>")
+    assert s1[1]["content"][:shared_end] == u1[:shared_end]

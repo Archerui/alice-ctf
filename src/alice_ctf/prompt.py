@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 from .actions import action_schema_hint, planning_action_schema_hint
 from .config import Language
 from .executor import sandbox_profile_for_category
+from .files import render_file_tree_changes
 from .i18n import (
     adjudicator_instruction,
     adjudicator_system,
@@ -24,13 +26,311 @@ from .validation import candidate_validation_schema_hint
 
 PROMPT_PACKAGE = "alice_ctf.prompts"
 SKILLS_PACKAGE = "alice_ctf.prompts.skills"
-MAX_PROMPT_OBSERVATION_CHARS = 20000
+MAX_PROMPT_OBSERVATION_CHARS = 10000
+MAX_VALIDATOR_OBSERVATION_CHARS = 4000
 _DUPLICATE_CONTEXT_KEYS = frozenset({"goal", "recent_observations", "last_observation", "evidence_policy"})
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_TRAILING_MARKER_RE = re.compile(
+    r"\n(?:Artifacts \(use read_artifact for full output\):|Flag candidates:|已检测到的 flag 候选：|Remote target issue observed|检测到远程目标异常)"
+)
+_GENERAL_SKILL_CATEGORIES = frozenset({"general", "misc", "unknown", ""})
+_SCHEMA_DROP_KEYS = frozenset(
+    {"title", "additionalProperties", "maxLength", "minLength", "maxItems", "minItems"}
+)
+
+
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def render_sections(sections: list[tuple[str, str]]) -> str:
+    """Render non-empty prompt sections without double-escaping multiline text/code."""
+    blocks: list[str] = []
+    for tag, body in sections:
+        text = body.strip() if isinstance(body, str) else ""
+        if not text:
+            continue
+        blocks.append(f"<{tag}>\n{text}\n</{tag}>")
+    return "\n\n".join(blocks)
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    """Parse top-level `<tag>...</tag>` blocks produced by render_sections."""
+    pattern = re.compile(r"<([a-z_]+)>\n(.*?)\n</\1>", re.DOTALL)
+    return {match.group(1): match.group(2) for match in pattern.finditer(text)}
+
+
+def _simplify_schema_node(
+    node: Any,
+    defs: dict[str, Any],
+    *,
+    seen_refs: frozenset[str] = frozenset(),
+) -> Any:
+    if isinstance(node, list):
+        return [_simplify_schema_node(item, defs, seen_refs=seen_refs) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node and isinstance(node["$ref"], str):
+        ref_name = node["$ref"].rsplit("/", 1)[-1]
+        if ref_name in defs and ref_name not in seen_refs:
+            merged = dict(defs[ref_name])
+            for key, value in node.items():
+                if key != "$ref":
+                    merged[key] = value
+            return _simplify_schema_node(merged, defs, seen_refs=seen_refs | {ref_name})
+    if "anyOf" in node and isinstance(node["anyOf"], list):
+        non_null = [
+            branch for branch in node["anyOf"]
+            if not (isinstance(branch, dict) and branch.get("type") == "null")
+        ]
+        if len(non_null) == 1:
+            merged = dict(non_null[0]) if isinstance(non_null[0], dict) else {}
+            for key, value in node.items():
+                if key not in {"anyOf", "default"} and key not in _SCHEMA_DROP_KEYS:
+                    merged.setdefault(key, value)
+            if node.get("default") is not None:
+                merged["default"] = node["default"]
+            return _simplify_schema_node(merged, defs, seen_refs=seen_refs)
+    compacted: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in _SCHEMA_DROP_KEYS or key == "$defs":
+            continue
+        if key == "default" and value is None:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            compacted[key] = {
+                prop: _simplify_schema_node(prop_schema, defs, seen_refs=seen_refs)
+                for prop, prop_schema in value.items()
+            }
+        else:
+            compacted[key] = _simplify_schema_node(value, defs, seen_refs=seen_refs)
+    return compacted
+
+
+def compact_tool_specs(tool_specs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Strip output_schema and verbose JSON-Schema boilerplate to save prompt tokens."""
+    if not tool_specs:
+        return []
+    compacted: list[dict[str, Any]] = []
+    for spec in tool_specs:
+        if not isinstance(spec, dict):
+            continue
+        entry: dict[str, Any] = {"name": spec.get("name", "")}
+        if spec.get("description"):
+            entry["description"] = spec["description"]
+        input_schema = spec.get("input_schema")
+        if isinstance(input_schema, dict):
+            defs = input_schema.get("$defs") if isinstance(input_schema.get("$defs"), dict) else {}
+            entry["input_schema"] = _simplify_schema_node(input_schema, defs)
+        if spec.get("read_only"):
+            entry["read_only"] = True
+        compacted.append(entry)
+    return compacted
+
+
+def render_active_skills_section(active_skills: list[dict[str, Any]] | None) -> str:
+    """Render active skills as native Markdown instead of JSON-escaped strings."""
+    if not active_skills:
+        return ""
+    parts: list[str] = []
+    for skill in active_skills:
+        if not isinstance(skill, dict):
+            continue
+        skill_id = str(skill.get("id", "unknown"))
+        resource = skill.get("resource")
+        label = f"{skill_id} ({resource})" if resource else skill_id
+        if skill.get("collapsed"):
+            parts.append(f"- {label}: collapsed (call load_skill again if needed)")
+            continue
+        body = skill.get("content") if "content" in skill else skill.get("body", "")
+        parts.append(f"### Skill: {label}\n{str(body).strip()}")
+    return "\n\n".join(parts)
+
+
+def render_structured_context_sections(
+    structured_context: dict[str, Any] | None,
+    *,
+    active_plan: Any | None = None,
+) -> list[tuple[str, str]]:
+    """Render plan, active skills (native text), and memory buckets without double escaping."""
+    ctx = compact_structured_context(structured_context or {})
+    plan = ctx.get("plan") or (plan_prompt_dict(active_plan) if active_plan is not None else None)
+    active_skills = ctx.get("active_skills") if isinstance(ctx.get("active_skills"), list) else []
+
+    memory_obj: dict[str, Any] = {}
+    for key in ("key_facts", "hypotheses", "failed_attempts", "stale_memory", "memory_count", "omitted_memory_count"):
+        value = ctx.get(key)
+        if value not in (None, [], {}):
+            memory_obj[key] = value
+    # Preserve any custom caller keys in structured_context.
+    for key, value in ctx.items():
+        if key not in {"plan", "active_skills", *memory_obj} and value not in (None, [], {}):
+            memory_obj[key] = value
+
+    sections: list[tuple[str, str]] = []
+    if plan:
+        sections.append(("active_plan", _compact_json(plan)))
+    skills_text = render_active_skills_section(active_skills)
+    if skills_text:
+        sections.append(("active_skills", skills_text))
+    if memory_obj:
+        sections.append(("structured_memory", _compact_json(memory_obj)))
+    return sections
+
+
+def _batch_window_history(
+    history: list[dict[str, Any]],
+    *,
+    min_keep: int = 6,
+    max_window: int = 10,
+) -> list[dict[str, Any]]:
+    """Roll history in batches instead of shifting by 1 every step to preserve KV cache."""
+    if len(history) <= max_window:
+        return history
+    step_span = max(1, max_window - min_keep)
+    overflow = len(history) - min_keep
+    drop = (overflow // step_span) * step_span
+    return history[drop:]
+
+
+def _dedupe_latest_history_excerpt(
+    history: list[dict[str, Any]],
+    last_observation: str,
+) -> list[dict[str, Any]]:
+    """Avoid repeating the latest step's observation excerpt when last_observation is shown."""
+    if not history or not last_observation:
+        return history
+    trimmed = [dict(item) for item in history]
+    if "observation_excerpt" in trimmed[-1]:
+        trimmed[-1].pop("observation_excerpt", None)
+    return trimmed
 
 
 @dataclass
 class PromptBuilder:
     recent_history_items: int = 6
+
+    def build_system_prompt(
+        self,
+        *,
+        challenge: Challenge,
+        language: Language = "en",
+        structured: bool = True,
+        planning: bool = False,
+    ) -> str:
+        parts = [
+            render_system_prompt(challenge.category),
+            *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
+            language_instruction(language),
+        ]
+        if planning:
+            parts.append(planning_mode_instruction(language))
+        return "\n\n".join(parts)
+
+    def build_epoch_messages(
+        self,
+        *,
+        challenge: Challenge,
+        file_tree: str,
+        initial_observation: str,
+        remaining_steps: int,
+        phase: str = "solve",
+        active_plan: Any | None = None,
+        flag_candidates: list[dict[str, Any]] | None = None,
+        language: Language = "en",
+        tool_specs: list[dict[str, Any]] | None = None,
+        structured_context: dict[str, Any] | None = None,
+        skill_catalog: list[dict[str, Any]] | None = None,
+        compacted_summary: str | None = None,
+    ) -> tuple[str, str]:
+        """Build the immutable (system, anchor_user) pair for an append-only conversation epoch."""
+        planning = phase == "planning"
+        structured = structured_context is not None or skill_catalog is not None
+        system = self.build_system_prompt(
+            challenge=challenge,
+            language=language,
+            structured=structured,
+            planning=planning,
+        )
+        intro = planning_user_intro(language) if planning else solve_user_intro(language)
+        actions = planning_action_schema_hint() if planning else action_schema_hint()
+        policies: list[str] = []
+        if planning:
+            policies.append(f"Planning goal: {planning_goal(language)}")
+        policies.append(f"Flag submission: {flag_submission_policy(language)}")
+        policies.append(
+            f"Memory: {structured_memory_policy(language) if structured else notebook_policy(language)}"
+        )
+        if not planning and active_plan is not None:
+            policies.append(f"Plan execution: {plan_execution_policy(language)}")
+
+        sections: list[tuple[str, str]] = [
+            ("allowed_actions", actions),
+            ("policies", "\n".join(policies)),
+        ]
+        compact_tools = compact_tool_specs(tool_specs)
+        if compact_tools:
+            sections.append(("available_tools", _compact_json(compact_tools)))
+        if structured and skill_catalog:
+            sections.append((
+                "skill_catalog",
+                _compact_json(compact_skill_catalog(skill_catalog, category=challenge.category)),
+            ))
+        sections.append(("challenge", _compact_json(challenge.as_prompt_dict())))
+        sections.append(("initial_files", file_tree or "(no files)"))
+
+        if compacted_summary:
+            sections.append(("compaction_note", compacted_summary))
+        if structured:
+            sections.extend(
+                render_structured_context_sections(structured_context, active_plan=active_plan)
+            )
+        elif active_plan is not None:
+            sections.append(("active_plan", _compact_json(plan_prompt_dict(active_plan))))
+
+        if flag_candidates:
+            sections.append(("flag_candidates", _compact_json(compact_candidates(flag_candidates))))
+
+        pruned_obs = prune_observation(initial_observation)
+        if pruned_obs:
+            sections.append(("observation", pruned_obs))
+        guidance = state_guidance(initial_observation, language)
+        if guidance:
+            sections.append(("state_guidance", guidance))
+        step_label = "remaining_planning_steps" if planning else "remaining_steps"
+        sections.append(("status", f"{step_label}={remaining_steps}"))
+
+        return system, intro + "\n" + render_sections(sections)
+
+    def build_turn_message(
+        self,
+        *,
+        observation: str,
+        step: int,
+        remaining_steps: int,
+        phase: str = "solve",
+        workspace_changes: str = "",
+        active_plan_update: Any | None = None,
+        flag_candidates: list[dict[str, Any]] | None = None,
+        language: Language = "en",
+    ) -> str:
+        """Build a minimal incremental user turn appended to an active epoch."""
+        planning = phase == "planning"
+        sections: list[tuple[str, str]] = [
+            ("observation", prune_observation(observation)),
+        ]
+        if workspace_changes:
+            sections.append(("workspace_changes", workspace_changes))
+        if active_plan_update is not None:
+            sections.append(("active_plan", _compact_json(plan_prompt_dict(active_plan_update))))
+        if flag_candidates:
+            sections.append(("flag_candidates", _compact_json(compact_candidates(flag_candidates))))
+        guidance = state_guidance(observation, language)
+        if guidance:
+            sections.append(("state_guidance", guidance))
+        step_label = "remaining_planning_steps" if planning else "remaining_steps"
+        sections.append(("status", f"step={step}, {step_label}={remaining_steps}"))
+        return render_sections(sections)
 
     def build_messages(
         self,
@@ -47,49 +347,74 @@ class PromptBuilder:
         tool_specs: list[dict[str, Any]] | None = None,
         structured_context: dict[str, Any] | None = None,
         skill_catalog: list[dict[str, Any]] | None = None,
+        initial_file_tree: str | None = None,
     ) -> list[dict[str, str]]:
         structured = structured_context is not None or skill_catalog is not None
-        system = "\n\n".join(
-            [
-                render_system_prompt(challenge.category),
-                *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
-                language_instruction(language),
-            ]
+        system = self.build_system_prompt(
+            challenge=challenge,
+            language=language,
+            structured=structured,
+            planning=False,
         )
-        # Order keys from static -> semi-static -> volatile to maximize LLM prefix cache hits.
-        user: dict[str, Any] = {
-            "allowed_actions": action_schema_hint(),
-            "flag_submission_policy": flag_submission_policy(language),
-            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
-            "available_tools": tool_specs or [],
-        }
+        # Order sections strictly from static -> semi-static -> volatile for prefix caching.
+        policies = [
+            f"Flag submission: {flag_submission_policy(language)}",
+            f"Memory: {structured_memory_policy(language) if structured else notebook_policy(language)}",
+        ]
+        if active_plan is not None:
+            policies.append(f"Plan execution: {plan_execution_policy(language)}")
+
+        sections: list[tuple[str, str]] = [
+            ("allowed_actions", action_schema_hint()),
+            ("policies", "\n".join(policies)),
+        ]
+        compact_tools = compact_tool_specs(tool_specs)
+        if compact_tools:
+            sections.append(("available_tools", _compact_json(compact_tools)))
+        if structured and skill_catalog:
+            sections.append((
+                "skill_catalog",
+                _compact_json(compact_skill_catalog(skill_catalog, category=challenge.category)),
+            ))
+        sections.append(("challenge", _compact_json(challenge.as_prompt_dict())))
+        static_tree = initial_file_tree if initial_file_tree is not None else file_tree
+        sections.append(("initial_files", static_tree or "(no files)"))
+
         if structured:
-            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
-            user["notebook"] = ""
-        user["challenge"] = challenge.as_prompt_dict()
-        user["file_tree"] = file_tree
-        if structured:
-            compact_ctx = compact_structured_context(structured_context or {})
-            if active_plan is not None and not compact_ctx.get("plan"):
-                user["active_plan"] = plan_prompt_dict(active_plan)
-            user["plan_execution_policy"] = plan_execution_policy(language) if active_plan else ""
-            user["structured_context"] = compact_ctx
+            sections.extend(
+                render_structured_context_sections(structured_context, active_plan=active_plan)
+            )
         else:
-            user["active_plan"] = plan_prompt_dict(active_plan)
-            user["plan_execution_policy"] = plan_execution_policy(language) if active_plan else ""
-            user["notebook"] = notebook
-        user["flag_candidates"] = compact_candidates(flag_candidates or [])
-        user["recent_history"] = compact_history(history[-self.recent_history_items :])
-        user["last_observation"] = compact_observation(last_observation)
-        user["state_guidance"] = state_guidance(last_observation, language)
-        user["remaining_steps"] = remaining_steps
+            if active_plan is not None:
+                sections.append(("active_plan", _compact_json(plan_prompt_dict(active_plan))))
+            if notebook:
+                sections.append(("notebook", notebook))
+
+        if flag_candidates:
+            sections.append(("flag_candidates", _compact_json(compact_candidates(flag_candidates))))
+
+        windowed = _batch_window_history(
+            history,
+            min_keep=self.recent_history_items,
+            max_window=self.recent_history_items + 4,
+        )
+        compacted_hist = _dedupe_latest_history_excerpt(compact_history(windowed), last_observation)
+        if compacted_hist:
+            sections.append(("recent_history", _compact_json(compacted_hist)))
+
+        changes = render_file_tree_changes(initial_file_tree, file_tree) if initial_file_tree is not None else ""
+        if changes:
+            sections.append(("workspace_changes", changes))
+
+        sections.append(("last_observation", prune_observation(last_observation)))
+        guidance = state_guidance(last_observation, language)
+        if guidance:
+            sections.append(("state_guidance", guidance))
+        sections.append(("status", f"remaining_steps={remaining_steps}"))
+
         return [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": solve_user_intro(language)
-                + json.dumps(user, ensure_ascii=False, separators=(",", ":")),
-            },
+            {"role": "user", "content": solve_user_intro(language) + "\n" + render_sections(sections)},
         ]
 
     def build_planning_messages(
@@ -106,46 +431,103 @@ class PromptBuilder:
         tool_specs: list[dict[str, Any]] | None = None,
         structured_context: dict[str, Any] | None = None,
         skill_catalog: list[dict[str, Any]] | None = None,
+        initial_file_tree: str | None = None,
     ) -> list[dict[str, str]]:
         structured = structured_context is not None or skill_catalog is not None
-        system = "\n\n".join(
-            [
-                render_system_prompt(challenge.category),
-                *([] if structured else [read_skill("general.md"), read_skill(skill_for_category(challenge.category))]),
-                language_instruction(language),
-                planning_mode_instruction(language),
-            ]
+        system = self.build_system_prompt(
+            challenge=challenge,
+            language=language,
+            structured=structured,
+            planning=True,
         )
-        # Order keys from static -> semi-static -> volatile to maximize LLM prefix cache hits.
-        user: dict[str, Any] = {
-            "allowed_actions": planning_action_schema_hint(),
-            "planning_goal": planning_goal(language),
-            "flag_submission_policy": flag_submission_policy(language),
-            "notebook_policy": structured_memory_policy(language) if structured else notebook_policy(language),
-            "available_tools": tool_specs or [],
-        }
+        policies = [
+            f"Planning goal: {planning_goal(language)}",
+            f"Flag submission: {flag_submission_policy(language)}",
+            f"Memory: {structured_memory_policy(language) if structured else notebook_policy(language)}",
+        ]
+        sections: list[tuple[str, str]] = [
+            ("allowed_actions", planning_action_schema_hint()),
+            ("policies", "\n".join(policies)),
+        ]
+        compact_tools = compact_tool_specs(tool_specs)
+        if compact_tools:
+            sections.append(("available_tools", _compact_json(compact_tools)))
+        if structured and skill_catalog:
+            sections.append((
+                "skill_catalog",
+                _compact_json(compact_skill_catalog(skill_catalog, category=challenge.category)),
+            ))
+        sections.append(("challenge", _compact_json(challenge.as_prompt_dict())))
+        static_tree = initial_file_tree if initial_file_tree is not None else file_tree
+        sections.append(("initial_files", static_tree or "(no files)"))
+
         if structured:
-            user["skill_catalog"] = compact_skill_catalog(skill_catalog or [])
-            user["notebook"] = ""
-        user["challenge"] = challenge.as_prompt_dict()
-        user["file_tree"] = file_tree
-        if structured:
-            user["structured_context"] = compact_structured_context(structured_context or {})
-        else:
-            user["notebook"] = notebook
-        user["flag_candidates"] = compact_candidates(flag_candidates or [])
-        user["planning_history"] = compact_history(history[-self.recent_history_items :])
-        user["last_observation"] = compact_observation(last_observation)
-        user["state_guidance"] = state_guidance(last_observation, language)
-        user["remaining_planning_steps"] = remaining_planning_steps
+            sections.extend(render_structured_context_sections(structured_context))
+        elif notebook:
+            sections.append(("notebook", notebook))
+
+        if flag_candidates:
+            sections.append(("flag_candidates", _compact_json(compact_candidates(flag_candidates))))
+
+        windowed = _batch_window_history(
+            history,
+            min_keep=self.recent_history_items,
+            max_window=self.recent_history_items + 4,
+        )
+        compacted_hist = _dedupe_latest_history_excerpt(compact_history(windowed), last_observation)
+        if compacted_hist:
+            sections.append(("planning_history", _compact_json(compacted_hist)))
+
+        changes = render_file_tree_changes(initial_file_tree, file_tree) if initial_file_tree is not None else ""
+        if changes:
+            sections.append(("workspace_changes", changes))
+
+        sections.append(("last_observation", prune_observation(last_observation)))
+        guidance = state_guidance(last_observation, language)
+        if guidance:
+            sections.append(("state_guidance", guidance))
+        sections.append(("status", f"remaining_planning_steps={remaining_planning_steps}"))
+
         return [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": planning_user_intro(language)
-                + json.dumps(user, ensure_ascii=False, separators=(",", ":")),
-            },
+            {"role": "user", "content": planning_user_intro(language) + "\n" + render_sections(sections)},
         ]
+
+
+def _focused_observation_for_candidate(
+    text: str,
+    candidate_value: str | None,
+    max_chars: int = MAX_VALIDATOR_OBSERVATION_CHARS,
+) -> str:
+    cleaned = prune_observation(text, max_chars=max(max_chars, 6000))
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if candidate_value:
+        idx = cleaned.find(candidate_value)
+        if idx != -1:
+            half = max_chars // 2
+            start = max(0, idx - half)
+            end = min(len(cleaned), start + max_chars)
+            start = max(0, end - max_chars)
+            prefix = "...[omitted]...\n" if start > 0 else ""
+            suffix = "\n...[omitted]..." if end < len(cleaned) else ""
+            return prefix + cleaned[start:end] + suffix
+    return prune_observation(cleaned, max_chars=max_chars)
+
+
+def _compact_validator_history(
+    history: list[dict[str, Any]],
+    *,
+    limit: int = 4,
+    max_command_chars: int = 300,
+    max_excerpt_chars: int = 500,
+) -> list[dict[str, Any]]:
+    compacted = compact_history(history[-limit:], max_command_chars=max_command_chars)
+    for item in compacted:
+        excerpt = item.get("observation_excerpt")
+        if isinstance(excerpt, str) and len(excerpt) > max_excerpt_chars:
+            item["observation_excerpt"] = compact_text(excerpt, max_excerpt_chars)
+    return compacted
 
 
 def build_candidate_adjudication_messages(
@@ -156,6 +538,15 @@ def build_candidate_adjudication_messages(
     last_observation: str,
     language: Language = "en",
 ) -> list[dict[str, str]]:
+    sections = [
+        ("allowed_actions", action_schema_hint()),
+        ("challenge", _compact_json(challenge.as_prompt_dict())),
+        ("flag_candidates", _compact_json(compact_candidates(candidates))),
+        ("recent_history", _compact_json(_compact_validator_history(history, limit=6))),
+        ("last_observation", prune_observation(last_observation, max_chars=MAX_VALIDATOR_OBSERVATION_CHARS)),
+        ("flag_submission_policy", flag_submission_policy(language)),
+        ("instruction", adjudicator_instruction(language)),
+    ]
     return [
         {
             "role": "system",
@@ -163,21 +554,7 @@ def build_candidate_adjudication_messages(
         },
         {
             "role": "user",
-            "content": (
-                f"{action_schema_hint()}\n\n"
-                + json.dumps(
-                    {
-                        "challenge": challenge.as_prompt_dict(),
-                        "flag_candidates": compact_candidates(candidates),
-                        "recent_history": compact_history(history[-8:]),
-                        "last_observation": compact_observation(last_observation),
-                        "flag_submission_policy": flag_submission_policy(language),
-                        "instruction": adjudicator_instruction(language),
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            ),
+            "content": render_sections(sections),
         },
     ]
 
@@ -233,6 +610,20 @@ def build_candidate_validation_messages(
             "bodies in a reasonable order, trusted is allowed. Do not require "
             "scoreboard validation."
         )
+    focused_obs = _focused_observation_for_candidate(
+        last_observation,
+        str(candidate.get("value") or "") or None,
+        max_chars=MAX_VALIDATOR_OBSERVATION_CHARS,
+    )
+    sections = [
+        ("schema", candidate_validation_schema_hint()),
+        ("challenge", _compact_json(challenge.as_prompt_dict())),
+        ("target_candidate", _compact_json(compact_candidate(candidate))),
+        ("all_candidates", _compact_json(compact_candidates(candidates))),
+        ("recent_history", _compact_json(_compact_validator_history(history, limit=4))),
+        ("last_observation", focused_obs),
+        ("instruction", instruction),
+    ]
     return [
         {
             "role": "system",
@@ -240,21 +631,7 @@ def build_candidate_validation_messages(
         },
         {
             "role": "user",
-            "content": (
-                f"{candidate_validation_schema_hint()}\n\n"
-                + json.dumps(
-                    {
-                        "challenge": challenge.as_prompt_dict(),
-                        "target_candidate": compact_candidate(candidate),
-                        "all_candidates": compact_candidates(candidates),
-                        "recent_history": compact_history(history[-8:]),
-                        "last_observation": compact_observation(last_observation),
-                        "instruction": instruction,
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            ),
+            "content": render_sections(sections),
         },
     ]
 
@@ -351,6 +728,8 @@ def compact_tool_arguments(value: Any, max_chars: int = 500) -> Any:
 def plan_prompt_dict(plan: Any | None) -> dict[str, Any] | None:
     if plan is None:
         return None
+    if isinstance(plan, dict):
+        return plan
     return {
         "summary": getattr(plan, "summary", ""),
         "chosen_strategy": getattr(plan, "chosen_strategy", ""),
@@ -415,18 +794,69 @@ def compact_text(text: str, max_chars: int) -> str:
     return f"{head}\n...[truncated]...\n{tail}"
 
 
-def compact_observation(text: str, max_chars: int = MAX_PROMPT_OBSERVATION_CHARS) -> str:
-    """Keep head and tail (including artifact IDs and flag candidates) within budget."""
-    if not isinstance(text, str) or len(text) <= max_chars:
+def _clean_observation_noise(text: str) -> str:
+    """Model-free pruner: strip ANSI escapes, collapse CR progress bars, repeats, and giant blobs."""
+    cleaned = _ANSI_RE.sub("", text)
+    raw_lines = cleaned.split("\n")
+    normalized_lines: list[str] = []
+    for line in raw_lines:
+        if "\r" in line:
+            parts = [part for part in line.split("\r") if part != ""]
+            line = parts[-1] if parts else ""
+        if len(line) > 2400 and not line.startswith("Artifacts (use read_artifact"):
+            omitted = len(line) - 1800
+            line = f"{line[:900]} ...[{omitted} chars omitted; use read_artifact]... {line[-900:]}"
+        normalized_lines.append(line)
+
+    collapsed: list[str] = []
+    index = 0
+    total = len(normalized_lines)
+    while index < total:
+        line = normalized_lines[index]
+        run_end = index + 1
+        while run_end < total and normalized_lines[run_end] == line:
+            run_end += 1
+        repeat_count = run_end - index
+        if repeat_count >= 4 and line.strip():
+            collapsed.append(line)
+            collapsed.append(f"... [repeated {repeat_count - 1} more times] ...")
+        else:
+            collapsed.extend(normalized_lines[index:run_end])
+        index = run_end
+    return "\n".join(collapsed)
+
+
+def prune_observation(text: str, max_chars: int = MAX_PROMPT_OBSERVATION_CHARS) -> str:
+    """Clean noisy terminal output and head+tail bound while preserving trailing artifact/flag metadata."""
+    if not isinstance(text, str):
         return text
+    cleaned = _clean_observation_noise(text)
+    if len(cleaned) <= max_chars:
+        return cleaned
+
     marker = (
         f"\n...[observation middle omitted to fit {max_chars} chars; "
         "use read_artifact on the artifact ID(s) below for full output]...\n"
     )
-    keep = max(200, max_chars - len(marker))
-    head = keep // 2
-    tail = keep - head
-    return text[:head].rstrip() + marker + text[-tail:].lstrip()
+    # Always preserve trailing artifact references, flag candidates, and remote warnings.
+    tail_match = _TRAILING_MARKER_RE.search(cleaned)
+    suffix = ""
+    body = cleaned
+    if tail_match and len(cleaned) - tail_match.start() <= max_chars // 2:
+        body = cleaned[: tail_match.start()]
+        suffix = cleaned[tail_match.start() :]
+
+    budget = max(200, max_chars - len(marker) - len(suffix))
+    if len(body) <= budget:
+        return body + suffix
+    head = budget // 2
+    tail = budget - head
+    return body[:head].rstrip() + marker + body[-tail:].lstrip() + suffix
+
+
+def compact_observation(text: str, max_chars: int = MAX_PROMPT_OBSERVATION_CHARS) -> str:
+    """Keep head and tail (including artifact IDs and flag candidates) within budget."""
+    return prune_observation(text, max_chars=max_chars)
 
 
 def compact_structured_context(context: dict[str, Any]) -> dict[str, Any]:
@@ -434,18 +864,37 @@ def compact_structured_context(context: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in context.items() if key not in _DUPLICATE_CONTEXT_KEYS}
 
 
-def compact_skill_catalog(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only routing metadata for each skill in the prompt catalog."""
+def compact_skill_catalog(
+    catalog: list[dict[str, Any]],
+    *,
+    category: Category | str | None = None,
+) -> list[dict[str, Any]]:
+    """Keep routing metadata for each skill, trimming off-category descriptions when category is known."""
+    target_category: str | None = None
+    if isinstance(category, Category):
+        target_category = category.value
+    elif isinstance(category, str) and category.strip():
+        target_category = category.strip().lower()
+    if target_category == "unknown":
+        target_category = None
+
     compacted: list[dict[str, Any]] = []
     for entry in catalog:
         if not isinstance(entry, dict):
             continue
+        skill_cat = str(entry.get("category") or "").strip().lower()
+        include_desc = (
+            target_category is None
+            or skill_cat == target_category
+            or skill_cat in _GENERAL_SKILL_CATEGORIES
+        )
         item: dict[str, Any] = {}
-        for key in ("id", "category", "description"):
+        fields = ("id", "category", "description") if include_desc else ("id", "category")
+        for key in fields:
             if key in entry and entry[key] not in (None, ""):
                 item[key] = entry[key]
         title = entry.get("title")
-        if title and title != entry.get("id"):
+        if include_desc and title and title != entry.get("id"):
             item["title"] = title
         compacted.append(item or dict(entry))
     return compacted

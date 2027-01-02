@@ -48,6 +48,7 @@ from .prompt import (
 )
 from .schema import Challenge
 from .state import RunState
+from .tool_protocol import compact_artifact_refs
 from .tools import ToolRegistry
 from .task_context import memory_manager
 from .validation import CandidateValidationResult, parse_candidate_validation
@@ -156,6 +157,41 @@ class AgentLoop:
         if self.on_event:
             self.on_event(event, payload)
 
+    def _record_llm_usage(self, purpose: str, *, step: int | None = None) -> None:
+        usage = getattr(self.llm, "last_usage", None)
+        if not isinstance(usage, dict) or not usage:
+            return
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+        total_tokens = int(usage.get("total_tokens", prompt_tokens + completion_tokens) or 0)
+        cache_hit = int(usage.get("cache_hit_tokens", 0) or 0)
+        cache_miss = int(usage.get("cache_miss_tokens", max(0, prompt_tokens - cache_hit)) or 0)
+        reasoning_tokens = int(usage.get("reasoning_tokens", 0) or 0)
+        hit_rate = round(cache_hit / prompt_tokens, 4) if prompt_tokens > 0 else 0.0
+
+        totals = self.state.token_usage
+        totals["calls"] = int(totals.get("calls", 0)) + 1
+        totals["prompt_tokens"] = int(totals.get("prompt_tokens", 0)) + prompt_tokens
+        totals["completion_tokens"] = int(totals.get("completion_tokens", 0)) + completion_tokens
+        totals["total_tokens"] = int(totals.get("total_tokens", 0)) + total_tokens
+        totals["cache_hit_tokens"] = int(totals.get("cache_hit_tokens", 0)) + cache_hit
+        totals["cache_miss_tokens"] = int(totals.get("cache_miss_tokens", 0)) + cache_miss
+        totals["reasoning_tokens"] = int(totals.get("reasoning_tokens", 0)) + reasoning_tokens
+
+        self.logger.log(
+            "llm_usage",
+            purpose=purpose,
+            step=self.state.step if step is None else step,
+            model=self.challenge.model.api_model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            cache_hit_tokens=cache_hit,
+            cache_miss_tokens=cache_miss,
+            cache_hit_rate=hit_rate,
+            reasoning_tokens=reasoning_tokens,
+        )
+
     def run(self) -> SolveResult:
         """Execute or resume the durable graph; snapshots are inspection copies."""
         from .graph_runtime import GraphRuntime
@@ -190,7 +226,7 @@ class AgentLoop:
         if result is None or not result.artifacts:
             return ""
         return "\nArtifacts (use read_artifact for full output): " + json.dumps(
-            [artifact.model_dump(mode="json") for artifact in result.artifacts], ensure_ascii=False
+            compact_artifact_refs(result.artifacts), ensure_ascii=False, separators=(",", ":")
         )
 
     @staticmethod
@@ -426,6 +462,7 @@ class AgentLoop:
             reasoning_effort=self.challenge.model.reasoning_effort,
             temperature=0.0,
         )
+        self._record_llm_usage("repair")
         self.logger.log("repair_response", response=repair_response)
         try:
             action = parse_action(repair_response)
@@ -604,6 +641,7 @@ class AgentLoop:
                 reasoning_effort=self.challenge.model.reasoning_effort,
                 temperature=0.0,
             )
+            self._record_llm_usage("candidate_validation")
         except Exception as exc:
             self.logger.log(
                 "candidate_validation_failed",
@@ -689,6 +727,7 @@ class AgentLoop:
                 reasoning_effort=self.challenge.model.reasoning_effort,
                 temperature=0.0,
             )
+            self._record_llm_usage("candidate_adjudication")
         except Exception as exc:
             self.logger.log("candidate_adjudication_failed", error=str(exc))
             if isinstance(exc, (TimeoutError, ConnectionError)) or is_retryable_model_error(exc):

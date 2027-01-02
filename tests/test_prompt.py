@@ -8,6 +8,7 @@ from alice_ctf.prompt import (
     build_candidate_validation_messages,
     build_repair_messages,
     compact_history,
+    parse_sections,
     skill_for_category,
 )
 from alice_ctf.loop import PlanResult
@@ -233,13 +234,22 @@ def test_prompt_publishes_tool_catalog_and_action_protocol(planning: bool) -> No
     else:
         messages = builder.build_messages(**kwargs, remaining_steps=1)
     content = messages[1]["content"]
-    payload = json.loads(content[content.index("{"):])
+    sections = parse_sections(content)
+    tools = json.loads(sections["available_tools"])
 
-    assert payload["available_tools"] == tool_specs
-    assert '"action":"call_tool"' in payload["allowed_actions"]
-    assert '"action":"run_command"' in payload["allowed_actions"]
-    assert '"action":"set_plan"' in payload["allowed_actions"]
-    assert "host assigns call_id, run_id, and workspace_id" in payload["allowed_actions"]
+    assert tools == [
+        {
+            "name": "read_file",
+            "description": "Read workspace text",
+            "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+            "read_only": True,
+        }
+    ]
+    assert "output_schema" not in tools[0]
+    assert '"action":"call_tool"' in sections["allowed_actions"]
+    assert '"action":"run_command"' in sections["allowed_actions"]
+    assert '"action":"set_plan"' in sections["allowed_actions"]
+    assert "host assigns call_id, run_id, and workspace_id" in sections["allowed_actions"]
 
 
 def test_prompt_truncates_tool_arguments_without_mutating_history() -> None:
@@ -259,9 +269,8 @@ def test_prompt_truncates_tool_arguments_without_mutating_history() -> None:
         last_observation="File saved.",
         remaining_steps=1,
     )
-    user_content = messages[1]["content"]
-    payload = json.loads(user_content[user_content.index("{"):])
-    entry = payload["recent_history"][0]
+    sections = parse_sections(messages[1]["content"])
+    entry = json.loads(sections["recent_history"])[0]
 
     assert entry["arguments"]["path"] == "solve.py"
     assert len(entry["arguments"]["content"]) < 700
@@ -304,15 +313,17 @@ def test_structured_prompt_loads_only_catalog_and_active_skills(planning: bool) 
     messages = builder.build_planning_messages(**kwargs, remaining_planning_steps=1) if planning else builder.build_messages(**kwargs, remaining_steps=1)
     system = messages[0]["content"]
     content = messages[1]["content"]
-    payload = json.loads(content[content.index("{"):])
+    sections = parse_sections(content)
+    memory = json.loads(sections["structured_memory"])
+    catalog = json.loads(sections["skill_catalog"])
     assert "Shamir/Feldman/committee protocols" not in system
     assert "rsa_factordb" not in system
     assert "legacy notebook is not factual memory" not in content
-    assert payload["notebook"] == ""
-    assert payload["structured_context"]["key_facts"][0]["text"] == "early recovered modulus"
-    assert payload["structured_context"]["active_skills"][0]["body"] == "loaded skill content"
-    assert payload["skill_catalog"][0]["description"] == "RSA inspection"
-    assert "load_skill" in payload["notebook_policy"]
+    assert "notebook" not in sections
+    assert memory["key_facts"][0]["text"] == "early recovered modulus"
+    assert "loaded skill content" in sections["active_skills"]
+    assert catalog[0]["description"] == "RSA inspection"
+    assert "load_skill" in sections["policies"]
 
 
 def test_structured_prompt_deduplicates_frame_caps_observation_and_compacts_catalog() -> None:
@@ -355,25 +366,27 @@ def test_structured_prompt_deduplicates_frame_caps_observation_and_compacts_cata
         structured_context=structured_ctx,
         skill_catalog=catalog,
     )
-    payload = json.loads(messages[1]["content"][messages[1]["content"].index("{"):])
+    sections = parse_sections(messages[1]["content"])
+    memory = json.loads(sections["structured_memory"])
+    plan_section = json.loads(sections["active_plan"])
+    catalog_section = json.loads(sections["skill_catalog"])
 
     # Duplicate frame fields are removed from structured_context without mutating caller input.
-    assert "goal" not in payload["structured_context"]
-    assert "recent_observations" not in payload["structured_context"]
-    assert "last_observation" not in payload["structured_context"]
-    assert "evidence_policy" not in payload["structured_context"]
-    assert "active_plan" not in payload
-    assert payload["structured_context"]["plan"]["chosen_strategy"] == "Coppersmith"
+    assert "goal" not in memory
+    assert "recent_observations" not in memory
+    assert "last_observation" not in memory
+    assert "evidence_policy" not in memory
+    assert plan_section["chosen_strategy"] == "Coppersmith"
     assert "last_observation" in structured_ctx
 
     # Long last_observation is head+tail capped while keeping artifact IDs and candidates at the tail.
-    assert len(payload["last_observation"]) <= 20000
-    assert "HEAD_OBSERVATION" in payload["last_observation"]
-    assert ("a" * 32) in payload["last_observation"]
-    assert "flag{tail_visible}" in payload["last_observation"]
+    assert len(sections["last_observation"]) <= 10000
+    assert "HEAD_OBSERVATION" in sections["last_observation"]
+    assert ("a" * 32) in sections["last_observation"]
+    assert "flag{tail_visible}" in sections["last_observation"]
 
     # Skill catalog drops duplicate summary/source/sha256 metadata.
-    assert payload["skill_catalog"] == [
+    assert catalog_section == [
         {"id": "lattice-cryptanalysis", "category": "crypto", "description": "LLL/BKZ/Coppersmith"}
     ]
 
@@ -386,23 +399,26 @@ def test_prompt_keeps_static_prefix_identical_across_steps_and_uses_compact_json
     step1 = builder.build_messages(
         challenge=challenge, file_tree="chall.py", history=[], last_observation="step 1 obs",
         remaining_steps=50, tool_specs=tool_specs, structured_context={"key_facts": []}, skill_catalog=catalog,
+        initial_file_tree="chall.py",
     )
     step2 = builder.build_messages(
-        challenge=challenge, file_tree="chall.py", history=[{"action": "run_command", "command": "ls"}],
+        challenge=challenge, file_tree="chall.py\nsolve.py", history=[{"action": "run_command", "command": "ls"}],
         last_observation="step 2 obs", remaining_steps=49, tool_specs=tool_specs,
         structured_context={"key_facts": [{"id": "m1", "text": "fact"}]}, skill_catalog=catalog,
+        initial_file_tree="chall.py",
     )
     assert step1[0]["content"] == step2[0]["content"]
     u1, u2 = step1[1]["content"], step2[1]["content"]
     # Compact JSON without indent=2 whitespace bloat.
     assert '\n  "challenge":' not in u1
-    # Static prefix through challenge + unchanged file_tree is byte-for-byte identical.
-    marker = '"file_tree":"chall.py"'
+    # Static prefix through challenge + initial_files stays byte-for-byte identical even when solve.py is added!
+    marker = "<initial_files>\nchall.py\n</initial_files>"
     assert marker in u1 and marker in u2
     end = u1.index(marker) + len(marker)
     assert u1[:end] == u2[:end]
+    assert "Added: solve.py" in parse_sections(u2)["workspace_changes"]
     # Static fields appear strictly before volatile fields.
-    assert u1.index('"available_tools"') < u1.index('"challenge"') < u1.index('"last_observation"') < u1.index('"remaining_steps"')
+    assert u1.index("<available_tools>") < u1.index("<challenge>") < u1.index("<last_observation>") < u1.index("<status>")
 
 
 def test_compact_history_truncates_call_tools_arguments_and_commands() -> None:

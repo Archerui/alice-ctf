@@ -1,6 +1,8 @@
 import importlib.util
+import json
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from openai import APIConnectionError, OpenAI
@@ -8,6 +10,13 @@ from openai import APIConnectionError, OpenAI
 
 Message = dict
 MODEL_RETRY_DELAYS_SEC = [2, 5]
+
+
+@dataclass(frozen=True)
+class ModelResponse:
+    text: str
+    reasoning_content: str | None = None
+    usage: dict[str, int] | None = None
 
 
 # This module is the bridge between the agent and the user-editable provider
@@ -190,10 +199,21 @@ def build_chat_completion_kwargs(call):
     return kwargs
 
 
+def _sanitize_messages_for_responses(messages):
+    """Strip chat_completions-only fields (e.g., DeepSeek reasoning_content) for Responses API."""
+    sanitized = []
+    for msg in messages:
+        if isinstance(msg, dict) and "reasoning_content" in msg:
+            sanitized.append({k: v for k, v in msg.items() if k != "reasoning_content"})
+        else:
+            sanitized.append(msg)
+    return sanitized
+
+
 def build_responses_kwargs(call):
     kwargs = {
         "model": call.model,
-        "input": call.messages,
+        "input": _sanitize_messages_for_responses(call.messages),
         "stream": False,
     }
     add_temperature_kwarg(kwargs, call)
@@ -225,6 +245,104 @@ def create_model_response(client, call):
     raise RuntimeError(f"Unknown API style for {call.provider}: {call.api_style}")
 
 
+def _int_attr(obj, *names):
+    if obj is None:
+        return None
+    for name in names:
+        value = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _sub_attr(obj, *names):
+    if obj is None:
+        return None
+    for name in names:
+        value = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def extract_response_usage(response) -> dict[str, int] | None:
+    """Extract normalized token and prompt-cache usage from DeepSeek or OpenAI responses."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    prompt_tokens = _int_attr(usage, "prompt_tokens", "input_tokens")
+    completion_tokens = _int_attr(usage, "completion_tokens", "output_tokens")
+    total_tokens = _int_attr(usage, "total_tokens")
+    if prompt_tokens is None and completion_tokens is None and total_tokens is None:
+        return None
+    prompt_tokens = prompt_tokens or 0
+    completion_tokens = completion_tokens or 0
+    total_tokens = total_tokens if total_tokens is not None else (prompt_tokens + completion_tokens)
+
+    prompt_details = _sub_attr(usage, "prompt_tokens_details", "input_tokens_details")
+    completion_details = _sub_attr(usage, "completion_tokens_details", "output_tokens_details")
+
+    cache_hit = _int_attr(usage, "prompt_cache_hit_tokens")
+    if cache_hit is None:
+        cache_hit = _int_attr(prompt_details, "cached_tokens")
+    cache_hit = cache_hit or 0
+
+    cache_miss = _int_attr(usage, "prompt_cache_miss_tokens")
+    if cache_miss is None:
+        cache_miss = max(0, prompt_tokens - cache_hit)
+
+    reasoning_tokens = _int_attr(completion_details, "reasoning_tokens") or 0
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "cache_hit_tokens": cache_hit,
+        "cache_miss_tokens": cache_miss,
+        "reasoning_tokens": reasoning_tokens,
+    }
+
+
+def extract_chat_completion_reasoning(response) -> str | None:
+    choices = getattr(response, "choices", None)
+    if not choices:
+        return None
+    reasoning = getattr(choices[0].message, "reasoning_content", None)
+    return str(reasoning) if reasoning else None
+
+
+def _extract_chat_completion_tool_calls_as_action(message) -> str | None:
+    """Convert native OpenAI/DeepSeek tool_calls into alice's JSON action format."""
+    tool_calls = getattr(message, "tool_calls", None)
+    if not tool_calls:
+        return None
+    parsed_calls = []
+    for item in tool_calls:
+        fn = getattr(item, "function", None)
+        name = getattr(fn, "name", None) if fn is not None else None
+        raw_args = getattr(fn, "arguments", "{}") if fn is not None else "{}"
+        if not name:
+            continue
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+        except (ValueError, TypeError):
+            args = {}
+        parsed_calls.append({"tool": str(name), "arguments": args if isinstance(args, dict) else {}})
+    if not parsed_calls:
+        return None
+    if len(parsed_calls) == 1:
+        only = parsed_calls[0]
+        return json.dumps(
+            {"action": "call_tool", "tool": only["tool"], "arguments": only["arguments"], "rationale": ""},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return json.dumps(
+        {"action": "call_tools", "calls": parsed_calls, "rationale": ""},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def extract_model_text(response, provider):
     content = extract_responses_text(response) or extract_chat_completion_text(response)
     if not content:
@@ -236,7 +354,11 @@ def extract_chat_completion_text(response):
     choices = getattr(response, "choices", None)
     if not choices:
         return None
-    return getattr(choices[0].message, "content", None)
+    message = choices[0].message
+    content = getattr(message, "content", None)
+    if content:
+        return content
+    return _extract_chat_completion_tool_calls_as_action(message)
 
 
 def extract_responses_text(response):
@@ -253,13 +375,17 @@ def extract_responses_text(response):
     return "\n".join(parts) if parts else None
 
 
-def call_chat_model(client, call):
+def call_chat_model_detailed(client, call) -> ModelResponse:
     last_error = None
     retried_without_temperature = False
     for attempt in range(len(MODEL_RETRY_DELAYS_SEC) + 1):
         try:
             response = create_model_response(client, call)
-            return extract_model_text(response, call.provider)
+            return ModelResponse(
+                text=extract_model_text(response, call.provider),
+                reasoning_content=extract_chat_completion_reasoning(response),
+                usage=extract_response_usage(response),
+            )
         except Exception as exc:
             last_error = exc
             if (
@@ -274,6 +400,24 @@ def call_chat_model(client, call):
                 raise
             time.sleep(MODEL_RETRY_DELAYS_SEC[attempt])
     raise last_error
+
+
+def call_chat_model(client, call):
+    return call_chat_model_detailed(client, call).text
+
+
+def is_context_overflow_error(exc) -> bool:
+    text = str(exc).lower()
+    markers = (
+        "maximum context length",
+        "context_length_exceeded",
+        "context window",
+        "too many tokens",
+        "prompt is too long",
+        "input is too long",
+        "exceeds the context",
+    )
+    return any(marker in text for marker in markers)
 
 
 def is_unsupported_temperature_error(exc):

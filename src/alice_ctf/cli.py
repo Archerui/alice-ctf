@@ -550,11 +550,16 @@ class _DeferredLLMClient:
     def __init__(self, model_config: LLMConfig) -> None:
         self.model_config = model_config
         self.client = None
+        self.last_usage: dict[str, int] | None = None
+        self.last_reasoning_content: str | None = None
 
     def complete(self, messages, **kwargs) -> str:
         if self.client is None:
             self.client = create_llm_client(self.model_config)
-        return self.client.complete(messages, **kwargs)
+        text = self.client.complete(messages, **kwargs)
+        self.last_usage = getattr(self.client, "last_usage", None)
+        self.last_reasoning_content = getattr(self.client, "last_reasoning_content", None)
+        return text
 
 
 def _latest_run_dir_or_none(workdir: Path) -> Path | None:
@@ -674,6 +679,7 @@ def _run_and_report(
         elapsed = summarize_run_duration(load_trace_events(result.run_dir), language)
         console.print(f"[green]{t(language, 'solved')}[/green] {result.flag}")
         console.print(f"[green]{_message(language, en='Elapsed:', zh='总用时：')}[/green] {elapsed}")
+        _print_token_usage(loop, language)
         if resume_context and resume_context.get("completed"):
             console.print(_message(
                 language,
@@ -700,6 +706,7 @@ def _run_and_report(
         console.print(f"[yellow]{t(language, 'finished_status')}[/yellow] {result.status}")
         if result.reason:
             console.print(result.reason)
+        _print_token_usage(loop, language)
 
     if result.status == "recovery_blocked":
         console.print(_message(
@@ -713,6 +720,24 @@ def _run_and_report(
 
     if result.status not in {"success", "done"}:
         raise typer.Exit(code=1)
+
+
+def _print_token_usage(loop: AgentLoop, language) -> None:
+    usage = getattr(getattr(loop, "state", None), "token_usage", None)
+    if not isinstance(usage, dict) or not usage.get("calls"):
+        return
+    prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+    completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+    cache_hit = int(usage.get("cache_hit_tokens", 0) or 0)
+    reasoning = int(usage.get("reasoning_tokens", 0) or 0)
+    hit_pct = (cache_hit / prompt_tokens * 100.0) if prompt_tokens > 0 else 0.0
+    extra = f", reasoning {reasoning:,}" if reasoning > 0 else ""
+    label = _message(language, en="Tokens:", zh="Token 消耗：")
+    summary = (
+        f"{prompt_tokens:,} in ({hit_pct:.1f}% cached) / "
+        f"{completion_tokens:,} out{extra} ({int(usage['calls'])} calls)"
+    )
+    console.print(f"[cyan]{label}[/cyan] {summary}")
 
 
 @app.command("c")

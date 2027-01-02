@@ -68,7 +68,7 @@ def register_knowledge_tools(
     for name, description, input_model, output_model, handler, read_only in (
         ("search_skills", "Find reusable workflows and reference guides by current subproblem and observed features; returns matching evidence and source locations.", SearchKnowledgeInput, SearchKnowledgeOutput, search_skills, True),
         ("load_skill", "Load a Skill body, or one listed resource by relative resource path. Loaded content remains in task context.", LoadSkillInput, LoadSkillOutput, load_skill, True),
-        ("record_memory", "Record a fact, hypothesis, failed attempt or artifact reference. Cite existing call/artifact IDs. Model reports cannot self-verify; local scope needs original attachment path and SHA-256.", RecordMemoryInput, MemoryOutput, record_memory, False),
+        ("record_memory", "Record a fact, hypothesis, failed attempt or artifact reference. Cite call_id or artifact_id (host fills sha256 automatically). Model reports cannot self-verify; local scope needs original attachment path and SHA-256.", RecordMemoryInput, MemoryOutput, record_memory, False),
         ("revise_memory", "Revise or reject an existing memory with a reason; preserves the original text and evidence as revisions.", ReviseMemoryInput, MemoryOutput, revise_memory, False),
     ):
         registry.register(name, description, input_model, output_model, handler, read_only)

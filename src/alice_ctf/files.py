@@ -90,3 +90,25 @@ def render_file_tree(root: Path, max_entries: int = 120) -> str:
             entries.append(f"... truncated after {max_entries} entries")
             break
     return "\n".join(entries) if entries else "(no files)"
+
+
+def render_file_tree_changes(initial_tree: str | None, current_tree: str) -> str:
+    """Return a concise delta of files added/removed since the static initial tree."""
+    if not initial_tree or initial_tree == current_tree:
+        return ""
+    initial_lines = {
+        line for line in initial_tree.splitlines()
+        if line and line != "(no files)" and not line.startswith("... truncated")
+    }
+    current_lines = {
+        line for line in current_tree.splitlines()
+        if line and line != "(no files)" and not line.startswith("... truncated")
+    }
+    added = sorted(current_lines - initial_lines)
+    removed = sorted(initial_lines - current_lines)
+    parts: list[str] = []
+    if added:
+        parts.append("Added: " + ", ".join(added[:40]) + (f" (+{len(added) - 40} more)" if len(added) > 40 else ""))
+    if removed:
+        parts.append("Removed: " + ", ".join(removed[:20]) + (f" (+{len(removed) - 20} more)" if len(removed) > 20 else ""))
+    return "\n".join(parts)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from threading import Barrier, Event, Lock
@@ -12,6 +13,7 @@ import pytest
 
 from alice_ctf.executor import CommandResult
 from alice_ctf.logger import RunLogger
+from alice_ctf.prompt import parse_sections
 from alice_ctf.schema import Challenge, Limits
 from alice_ctf.team_runtime import TeamLoop
 from alice_ctf.team_worker import WorkerRunner
@@ -20,6 +22,30 @@ from alice_ctf.team_worker import WorkerRunner
 FLAG = "flag{local_check}"
 COMMAND = {"action": "run_command", "command": "python3 solve.py"}
 FINISH = {"action": "finish", "status": "give_up", "summary": "Investigation recorded."}
+
+
+def _parse_prompt_messages(messages):
+    anchor = parse_sections(messages[1]["content"])
+    latest = parse_sections(messages[-1]["content"])
+    obs = latest.get("observation") or latest.get("last_observation") or ""
+    call_match = re.search(r"call_id=([a-zA-Z0-9_-]+)", obs)
+    art_match = re.search(r'"artifact_id":"([^"]+)"', obs)
+    recent_history = []
+    if call_match:
+        recent_history.append({
+            "call_id": call_match.group(1),
+            "artifact_ids": [art_match.group(1)] if art_match else [],
+        })
+    parsed = {
+        "role": anchor.get("role"),
+        "current_run_id": anchor.get("current_run_id"),
+        "recent_history": recent_history,
+        "observation": obs,
+    }
+    for json_key in ("worker_results", "shared_facts", "tasks", "verification_results"):
+        if json_key in anchor:
+            parsed[json_key] = json.loads(anchor[json_key])
+    return parsed
 
 
 class ScriptedModel:
@@ -32,7 +58,7 @@ class ScriptedModel:
         assert self.actions, "Unexpected model call"
         action = self.actions.pop(0)
         if callable(action):
-            action = action(json.loads(messages[-1]["content"]))
+            action = action(_parse_prompt_messages(messages))
         if isinstance(action, BaseException):
             raise action
         return json.dumps(action)
@@ -175,7 +201,7 @@ def test_split_parallel_isolated_files_merge_and_independent_verification(tmp_pa
         assert all(ref["task_id"] == task_id for ref in report["artifacts"])
     assert len([command for command, _ in executor.calls if command == "python3 solve.py"]) == 2
     assert len([command for command, _ in executor.calls if command == "python3 verify.py"]) == 1
-    merged_context = json.loads(supervisor.messages[1][-1]["content"])
+    merged_context = _parse_prompt_messages(supervisor.messages[1])
     assert {report["task_id"] for report in merged_context["worker_results"]} == {"left", "right"}
     assert merged_context["shared_facts"]
     assert all("history" not in report for report in merged_context["worker_results"])

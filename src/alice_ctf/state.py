@@ -84,6 +84,16 @@ class RunState(BaseModel):
     environment_issue_reason: str | None = None
     finish_status: str | None = None
     finish_reason: str | None = None
+    token_usage: dict[str, int] = Field(default_factory=dict)
+    initial_file_tree: str | None = None
+    epoch_system_prompt: str | None = None
+    epoch_anchor_message: str | None = None
+    epoch_phase: str | None = None
+    epoch_start_step: int = 0
+    conversation_turns: list[dict[str, Any]] = Field(default_factory=list)
+    compaction_count: int = 0
+    last_assistant_response: str | None = None
+    last_assistant_reasoning: str | None = None
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @model_validator(mode="before")

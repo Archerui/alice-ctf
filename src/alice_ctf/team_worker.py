@@ -43,7 +43,12 @@ from .team_protocol import (
     verifier_action_schema_hint,
     worker_action_schema_hint,
 )
-from .team_prompt import build_solver_messages, build_verifier_messages
+from .team_prompt import (
+    build_solver_messages,
+    build_verifier_messages,
+    build_worker_epoch_messages,
+    build_worker_turn_message,
+)
 
 
 _REPORT_PREFIX = "alice-worker-report-v1:\n"
@@ -141,11 +146,17 @@ class _RoleLLM:
     def __init__(self, delegate, role: str, control: _Control) -> None:
         self.delegate, self.role, self.control = delegate, role, control
         self.role_error: str | None = None
+        self.last_usage: dict[str, int] | None = None
+        self.last_reasoning_content: str | None = None
 
     def complete(self, messages, **kwargs):
         self.control.check()
         self.role_error = None
+        self.last_usage = None
+        self.last_reasoning_content = None
         response = self.delegate.complete(messages, **kwargs)
+        self.last_usage = getattr(self.delegate, "last_usage", None)
+        self.last_reasoning_content = getattr(self.delegate, "last_reasoning_content", None)
         self.control.check()
         parser = parse_worker_action if self.role == "solver" else parse_verifier_action
         try:
@@ -169,12 +180,38 @@ class _RolePrompt:
         self.loop, self.subtask, self.role = loop, subtask, role
         self.worker_results = worker_results
 
+    def build_epoch_messages(self, **kwargs):
+        return build_worker_epoch_messages(
+            role=self.role,
+            challenge=kwargs["challenge"],
+            subtask=self.subtask,
+            initial_observation=kwargs["initial_observation"],
+            remaining_steps=kwargs["remaining_steps"],
+            tool_specs=kwargs.get("tool_specs"),
+            language=kwargs.get("language", "en"),
+            file_tree=kwargs.get("file_tree", ""),
+            structured_context=kwargs.get("structured_context"),
+            skill_catalog=kwargs.get("skill_catalog"),
+            run_id=self.loop.state.run_id,
+            worker_results=self.worker_results if self.role == "verifier" else None,
+            compacted_summary=kwargs.get("compacted_summary"),
+        )
+
+    def build_turn_message(self, **kwargs):
+        return build_worker_turn_message(
+            observation=kwargs["observation"],
+            step=kwargs["step"],
+            remaining_steps=kwargs["remaining_steps"],
+            workspace_changes=kwargs.get("workspace_changes", ""),
+        )
+
     def build_messages(self, **kwargs):
         common = {
             "challenge": kwargs["challenge"], "subtask": self.subtask,
             "history": kwargs["history"], "last_observation": kwargs["last_observation"],
             "remaining_steps": kwargs["remaining_steps"], "tool_specs": kwargs["tool_specs"],
             "language": kwargs["language"], "file_tree": kwargs["file_tree"],
+            "initial_file_tree": kwargs.get("initial_file_tree"),
             "structured_context": kwargs.get("structured_context"),
             "skill_catalog": kwargs.get("skill_catalog"), "run_id": self.loop.state.run_id,
         }

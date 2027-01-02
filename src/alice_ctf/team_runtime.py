@@ -186,6 +186,7 @@ class TeamGraphRuntime(GraphRuntime):
                 temperature=loop.challenge.model.temperature,
                 reasoning_effort=loop.challenge.model.reasoning_effort,
             )
+            loop._record_llm_usage("supervisor_repair" if attempt else "supervisor_decide")
             loop.logger.log("supervisor_response", step=state.step, response=response, repair=bool(attempt))
             try:
                 action = parse_supervisor_action(response)

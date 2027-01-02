@@ -172,17 +172,25 @@ class ContextBuilder:
         history: list[dict[str, Any]] | None = None,
         last_observation: str = "", query: str | None = None,
         include_frame: bool = True,
+        exclude_auto_step: int | None = None,
     ) -> dict[str, Any]:
         challenge_data = challenge.as_prompt_dict() if isinstance(challenge, Challenge) else challenge
         if plan is not None and not isinstance(plan, dict):
             plan = {key: getattr(plan, key, None) for key in ("summary", "chosen_strategy", "steps", "alternatives")}
         raw_items = memory.items if isinstance(memory, MemoryManager) else memory
         items = [MemoryItem.model_validate(item) for item in raw_items]
-        # A caller cannot accidentally mix task memories in a normal manager;
-        # list callers must retain their explicit challenge scope as well.
-        query_text = query if query is not None else json.dumps({
-            "challenge": challenge_data, "plan": plan, "last_observation": last_observation[:4000],
-        }, ensure_ascii=False)
+        if exclude_auto_step is not None:
+            items = [
+                item for item in items
+                if not (item.origin == "tool" and item.step == exclude_auto_step)
+            ]
+        # When no explicit retrieval query is given, anchor relevance strictly
+        # to stable challenge+plan terms (never volatile last_observation) so
+        # memory ordering stays prefix-cache-friendly across turns.
+        explicit_query = query is not None
+        query_text = query if explicit_query else json.dumps({
+            "challenge": challenge_data, "plan": plan,
+        }, ensure_ascii=False, separators=(",", ":"))
         query_terms = terms(query_text)
 
         def rank(item: MemoryItem) -> tuple[int, int, int, int]:
@@ -242,6 +250,11 @@ class ContextBuilder:
             ],
         }
         selected = self._select_within_budget(candidates_by_bucket)
+        if not explicit_query:
+            # Keep selected entries in deterministic append-only order so new
+            # memories extend the tail instead of permuting cached prefixes.
+            for bucket_entries in selected.values():
+                bucket_entries.sort(key=lambda entry: (int(entry.get("step", 0)), str(entry.get("id", ""))))
         shown_ids = {
             entry["id"]
             for entries in selected.values()

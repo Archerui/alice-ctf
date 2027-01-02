@@ -27,8 +27,14 @@ from .actions import (
 )
 from .candidates import candidate_is_finalizable
 from .executor import CommandResult
-from .files import copy_challenge_files, render_file_tree, restore_previous_work_files
+from .files import (
+    copy_challenge_files,
+    render_file_tree,
+    render_file_tree_changes,
+    restore_previous_work_files,
+)
 from .i18n import t
+from .model_interface import is_context_overflow_error
 from .persistence import (
     EnvironmentMismatchError,
     ExecutionLedger,
@@ -37,7 +43,7 @@ from .persistence import (
     UncertainToolExecution,
     validate_artifacts,
 )
-from .prompt import MAX_PROMPT_OBSERVATION_CHARS, compact_text
+from .prompt import MAX_PROMPT_OBSERVATION_CHARS, compact_text, prune_observation
 from .state import ToolRecord
 from .task_context import (
     build_context,
@@ -46,7 +52,31 @@ from .task_context import (
     observe_tool,
     observe_tool_result,
 )
-from .tool_protocol import ToolCall, ToolResult
+from .tool_protocol import ToolCall, ToolResult, compact_artifact_refs
+
+COMPACTION_CHAR_THRESHOLD = 100_000
+COMPACTION_MAX_TURNS = 16
+COMPACTION_KEEP_RECENT_TURNS = 2
+
+
+def _strip_reasoning_content(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for msg in turns:
+        if isinstance(msg, dict) and "reasoning_content" in msg:
+            cleaned.append({k: v for k, v in msg.items() if k != "reasoning_content"})
+        else:
+            cleaned.append(dict(msg) if isinstance(msg, dict) else msg)
+    return cleaned
+
+
+def _turns_char_count(turns: list[dict[str, Any]]) -> int:
+    total = 0
+    for msg in turns:
+        if isinstance(msg, dict):
+            # DeepSeek drops prior turns' reasoning_content across user turns, so only
+            # visible content counts toward active prompt budget / compaction triggers.
+            total += len(str(msg.get("content") or ""))
+    return total
 
 if TYPE_CHECKING:
     from .loop import AgentLoop, SolveResult
@@ -308,6 +338,7 @@ class GraphRuntime:
                 f"已恢复上次运行的半成品文件：{names}。重新从零开始前，请先检查或运行它们。",
             )
         state.phase = "planning" if loop.planning_steps > 0 else "solve"
+        state.initial_file_tree = render_file_tree(loop.logger.work_dir)
         state.next_node = "context"
 
     def validate_ownership(self, manifest: RunManifest) -> None:
@@ -335,6 +366,87 @@ class GraphRuntime:
     def message(self, en: str, zh: str) -> str:
         return zh if self.loop.language == "zh" else en
 
+    def _start_new_epoch(
+        self,
+        *,
+        remaining: int,
+        compacting: bool,
+        keep_recent_turns: int = 0,
+        aggressive_obs_chars: int | None = None,
+    ) -> None:
+        loop, state = self.loop, self.loop.state
+        current_tree = render_file_tree(loop.logger.work_dir)
+        state.initial_file_tree = current_tree
+        kept_turns: list[dict[str, Any]] = []
+        compacted_summary: str | None = None
+        if compacting:
+            dropped_count = len(state.conversation_turns)
+            if keep_recent_turns > 0 and state.conversation_turns:
+                kept_turns = _strip_reasoning_content(
+                    state.conversation_turns[-(keep_recent_turns * 2) :]
+                )
+                dropped_count = max(0, len(state.conversation_turns) - len(kept_turns))
+            state.compaction_count += 1
+            compacted_summary = self.message(
+                f"Compacted epoch #{state.compaction_count} (steps {state.epoch_start_step}..{max(state.epoch_start_step, state.step - 1)}) "
+                "into structured_memory and active_skills. Raw logs and artifacts remain on disk.",
+                f"已将第 {state.compaction_count} 轮会话窗口（第 {state.epoch_start_step}..{max(state.epoch_start_step, state.step - 1)} 步）"
+                "折叠到 structured_memory 与 active_skills；完整日志与产物仍保存在磁盘。",
+            )
+            loop.logger.log(
+                "context_compacted",
+                step=state.step,
+                phase=state.phase,
+                compaction_count=state.compaction_count,
+                dropped_messages=dropped_count,
+                kept_messages=len(kept_turns),
+            )
+        initial_obs = "" if kept_turns else state.last_observation
+        if aggressive_obs_chars is not None and initial_obs:
+            initial_obs = prune_observation(initial_obs, max_chars=aggressive_obs_chars)
+        structured_ctx = build_context(
+            loop,
+            exclude_auto_step=(state.step - 1) if (state.step > 1 and not kept_turns and not compacting) else None,
+        )
+        tool_specs = [spec.model_dump(mode="json") for spec in loop.tools.specs()]
+        system_prompt, anchor_message = loop.prompt_builder.build_epoch_messages(
+            challenge=loop.challenge,
+            file_tree=current_tree,
+            initial_observation=initial_obs,
+            remaining_steps=remaining,
+            phase=state.phase,
+            active_plan=loop.current_plan if state.phase != "planning" else None,
+            flag_candidates=loop.candidates.prompt_items(),
+            structured_context=structured_ctx,
+            skill_catalog=state.skill_catalog,
+            tool_specs=tool_specs,
+            language=loop.language,
+            compacted_summary=compacted_summary,
+        )
+        state.epoch_system_prompt = system_prompt
+        state.epoch_anchor_message = anchor_message
+        state.epoch_phase = state.phase
+        state.epoch_start_step = state.step
+        state.conversation_turns = kept_turns
+        state.last_assistant_response = None
+        state.last_assistant_reasoning = None
+
+    def _assemble_epoch_messages(self) -> list[dict[str, Any]]:
+        state = self.loop.state
+        return [
+            {"role": "system", "content": state.epoch_system_prompt or ""},
+            {"role": "user", "content": state.epoch_anchor_message or ""},
+            *state.conversation_turns,
+        ]
+
+    def _should_compact_epoch(self) -> bool:
+        turns = self.loop.state.conversation_turns
+        if not turns:
+            return False
+        if len(turns) // 2 >= COMPACTION_MAX_TURNS:
+            return True
+        return _turns_char_count(turns) >= COMPACTION_CHAR_THRESHOLD
+
     def context(self) -> None:
         loop, state = self.loop, self.loop.state
         state.pending_action = None
@@ -342,6 +454,8 @@ class GraphRuntime:
         state.pending_messages = []
         if state.skill_catalog is None:
             state.skill_catalog = loop.knowledge.catalog()
+        if state.initial_file_tree is None:
+            state.initial_file_tree = render_file_tree(loop.logger.work_dir)
         if state.phase == "planning":
             if state.planning_step >= loop.planning_steps:
                 self.fallback(
@@ -353,20 +467,6 @@ class GraphRuntime:
             state.planning_step += 1
             state.step = state.planning_step
             remaining = loop.planning_steps - state.planning_step + 1
-            messages = loop.prompt_builder.build_planning_messages(
-                challenge=loop.challenge,
-                file_tree=render_file_tree(loop.logger.work_dir),
-                history=state.planning_history,
-                last_observation=state.last_observation,
-                remaining_planning_steps=remaining,
-                flag_candidates=loop.candidates.prompt_items(),
-                structured_context=build_context(loop),
-                skill_catalog=state.skill_catalog,
-                tool_specs=[
-                    spec.model_dump(mode="json") for spec in loop.tools.specs()
-                ],
-                language=loop.language,
-            )
         else:
             if state.step >= loop.challenge.limits.max_steps:
                 state.finish_status = "max_steps"
@@ -378,22 +478,88 @@ class GraphRuntime:
                 return
             state.step += 1
             remaining = loop.challenge.limits.max_steps - state.step + 1
-            messages = loop.prompt_builder.build_messages(
-                challenge=loop.challenge,
-                file_tree=render_file_tree(loop.logger.work_dir),
-                history=state.history,
-                last_observation=state.last_observation,
-                remaining_steps=remaining,
-                active_plan=loop.current_plan,
-                flag_candidates=loop.candidates.prompt_items(),
-                structured_context=build_context(loop),
-                skill_catalog=state.skill_catalog,
-                tool_specs=[
-                    spec.model_dump(mode="json") for spec in loop.tools.specs()
-                ],
-                language=loop.language,
-            )
-        state.pending_messages = messages
+
+        supports_epochs = hasattr(loop.prompt_builder, "build_epoch_messages") and hasattr(
+            loop.prompt_builder, "build_turn_message"
+        )
+        if not supports_epochs:
+            current_tree = render_file_tree(loop.logger.work_dir)
+            tool_specs = [spec.model_dump(mode="json") for spec in loop.tools.specs()]
+            if state.phase == "planning":
+                messages = loop.prompt_builder.build_planning_messages(
+                    challenge=loop.challenge,
+                    file_tree=current_tree,
+                    initial_file_tree=state.initial_file_tree,
+                    history=state.planning_history,
+                    last_observation=state.last_observation,
+                    remaining_planning_steps=remaining,
+                    flag_candidates=loop.candidates.prompt_items(),
+                    structured_context=build_context(loop, exclude_auto_step=state.step - 1),
+                    skill_catalog=state.skill_catalog,
+                    tool_specs=tool_specs,
+                    language=loop.language,
+                )
+            else:
+                messages = loop.prompt_builder.build_messages(
+                    challenge=loop.challenge,
+                    file_tree=current_tree,
+                    initial_file_tree=state.initial_file_tree,
+                    history=state.history,
+                    last_observation=state.last_observation,
+                    remaining_steps=remaining,
+                    active_plan=loop.current_plan,
+                    flag_candidates=loop.candidates.prompt_items(),
+                    structured_context=build_context(loop, exclude_auto_step=state.step - 1),
+                    skill_catalog=state.skill_catalog,
+                    tool_specs=tool_specs,
+                    language=loop.language,
+                )
+            state.pending_messages = messages
+            state.next_node = "decide"
+            return
+
+        if (
+            state.epoch_anchor_message is None
+            or state.epoch_system_prompt is None
+            or state.epoch_phase != state.phase
+        ):
+            self._start_new_epoch(remaining=remaining, compacting=False)
+        else:
+            if state.last_assistant_response is not None:
+                assistant_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": state.last_assistant_response,
+                }
+                if state.last_assistant_reasoning:
+                    assistant_msg["reasoning_content"] = state.last_assistant_reasoning
+                current_tree = render_file_tree(loop.logger.work_dir)
+                workspace_changes = render_file_tree_changes(state.initial_file_tree, current_tree)
+                plan_just_updated = (
+                    loop.current_plan
+                    if state.history and state.history[-1].get("action") == "set_plan"
+                    else None
+                )
+                turn_content = loop.prompt_builder.build_turn_message(
+                    observation=state.last_observation,
+                    step=state.step,
+                    remaining_steps=remaining,
+                    phase=state.phase,
+                    workspace_changes=workspace_changes,
+                    active_plan_update=plan_just_updated,
+                    flag_candidates=loop.candidates.prompt_items(),
+                    language=loop.language,
+                )
+                state.conversation_turns.append(assistant_msg)
+                state.conversation_turns.append({"role": "user", "content": turn_content})
+                state.last_assistant_response = None
+                state.last_assistant_reasoning = None
+            if self._should_compact_epoch():
+                self._start_new_epoch(
+                    remaining=remaining,
+                    compacting=True,
+                    keep_recent_turns=COMPACTION_KEEP_RECENT_TURNS,
+                )
+        state.pending_messages = self._assemble_epoch_messages()
         state.next_node = "decide"
 
     def decide(self) -> None:
@@ -407,12 +573,39 @@ class GraphRuntime:
         loop._emit(
             "llm_wait", phase=state.phase, step=state.step, remaining_steps=remaining
         )
-        response = loop.llm.complete(
-            state.pending_messages,
-            model=loop.challenge.model.api_model,
-            temperature=loop.challenge.model.temperature,
-            reasoning_effort=loop.challenge.model.reasoning_effort,
-        )
+        try:
+            response = loop.llm.complete(
+                state.pending_messages,
+                model=loop.challenge.model.api_model,
+                temperature=loop.challenge.model.temperature,
+                reasoning_effort=loop.challenge.model.reasoning_effort,
+            )
+        except Exception as exc:
+            supports_epochs = hasattr(loop.prompt_builder, "build_epoch_messages")
+            if is_context_overflow_error(exc) and supports_epochs and state.conversation_turns:
+                loop.logger.log(
+                    "context_overflow_recovery",
+                    step=state.step,
+                    phase=state.phase,
+                    error=str(exc),
+                )
+                self._start_new_epoch(
+                    remaining=remaining,
+                    compacting=True,
+                    keep_recent_turns=0,
+                    aggressive_obs_chars=4000,
+                )
+                state.pending_messages = self._assemble_epoch_messages()
+                response = loop.llm.complete(
+                    state.pending_messages,
+                    model=loop.challenge.model.api_model,
+                    temperature=loop.challenge.model.temperature,
+                    reasoning_effort=loop.challenge.model.reasoning_effort,
+                )
+            else:
+                raise
+        loop._record_llm_usage("planning_decide" if planning else "decide")
+        state.last_assistant_reasoning = getattr(loop.llm, "last_reasoning_content", None)
         loop.logger.log(
             "planning_llm_response" if planning else "llm_response",
             step=state.step,
@@ -427,6 +620,8 @@ class GraphRuntime:
             action = loop._repair_language_if_needed(response, action, schema_hint=hint)
         state.pending_messages = []
         if action is None:
+            state.last_assistant_response = None
+            state.last_assistant_reasoning = None
             if planning:
                 loop.logger.log(
                     "planning_parse_failed", planning_step=state.planning_step
@@ -441,6 +636,9 @@ class GraphRuntime:
                 state.next_node = "finalize"
             return
         action = loop._legacy_command_action(action)
+        # Store canonical compact JSON as the assistant turn so raw DSML/prose
+        # never pollutes subsequent turns or causes repeated repair loops.
+        state.last_assistant_response = action.model_dump_json()
         state.pending_action = action.model_dump()
         if isinstance(action, (CallToolAction, CallToolsAction, RunCommandAction)):
             state.next_node = "prepare_tool"
@@ -911,7 +1109,11 @@ class GraphRuntime:
             truncated=result.truncated,
             guard_warnings=output.get("guard_warnings"),
         )
-        state.last_observation = command_result.observation() + loop._tool_references()
+        state.last_observation = (
+            f"Tool: run_command | call_id={result.call_id} | status={result.status}\n"
+            + command_result.observation()
+            + loop._tool_references()
+        )
         issue, abort_for_environment = loop._track_environment_issue(command_result)
         candidates = loop._collect_command_candidates(
             step=candidate_step,
@@ -1074,8 +1276,9 @@ class GraphRuntime:
                 artifact_suffix = (
                     "\nArtifacts (use read_artifact for full output): "
                     + json.dumps(
-                        [artifact.model_dump(mode="json") for artifact in result.artifacts],
+                        compact_artifact_refs(result.artifacts),
                         ensure_ascii=False,
+                        separators=(",", ":"),
                     )
                     if result.artifacts
                     else ""
@@ -1138,7 +1341,7 @@ class GraphRuntime:
                     env_warnings.append(loop._environment_issue_warning(issue))
                 sections.append(
                     f"[{index + 1}/{total}] run_command (call_id={result.call_id}, status={result.status})\n"
-                    + compact_text(cmd_obs, per_item_budget)
+                    + prune_observation(cmd_obs, max_chars=per_item_budget)
                 )
                 history_items.append({
                     "tool": "run_command",
@@ -1185,7 +1388,7 @@ class GraphRuntime:
                 )
                 sections.append(
                     f"[{index + 1}/{total}] {call.name} (call_id={result.call_id}, status={result.status})\n"
-                    + compact_text(obs_text, per_item_budget)
+                    + prune_observation(obs_text, max_chars=per_item_budget)
                 )
                 history_items.append({
                     "tool": call.name,

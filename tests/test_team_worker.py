@@ -1,6 +1,7 @@
 """Child graphs use real checkpoints/ledgers and fake models/executors."""
 
 import json
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -8,6 +9,7 @@ from threading import Event
 import pytest
 
 from alice_ctf.executor import CommandResult
+from alice_ctf.prompt import parse_sections
 from alice_ctf.schema import Challenge
 from alice_ctf.team_protocol import Subtask, WorkerResult
 from alice_ctf.team_worker import WorkerRunner, validate_saved_result
@@ -27,6 +29,33 @@ class FakeExecutor:
         return CommandResult(command, 0, self.stdout, "", 0.01)
 
 
+def _parse_worker_messages(messages):
+    """Extract current_run_id and latest call/artifact IDs from sectioned multi-turn messages."""
+    anchor = parse_sections(messages[1]["content"])
+    latest = parse_sections(messages[-1]["content"])
+    obs = latest.get("observation") or latest.get("last_observation") or ""
+    call_match = re.search(r"call_id=([a-zA-Z0-9_-]+)", obs)
+    artifact_id = None
+    art_match = re.search(r'"artifact_id":"([^"]+)"', obs)
+    if art_match:
+        artifact_id = art_match.group(1)
+    recent_history = []
+    if call_match:
+        recent_history.append({
+            "call_id": call_match.group(1),
+            "artifact_ids": [artifact_id] if artifact_id else [],
+        })
+    return {
+        "role": anchor.get("role"),
+        "current_run_id": anchor.get("current_run_id"),
+        "allowed_actions": anchor.get("allowed_actions", ""),
+        "available_tools": json.loads(anchor["available_tools"]) if "available_tools" in anchor else [],
+        "worker_results": json.loads(anchor["worker_results"]) if "worker_results" in anchor else [],
+        "recent_history": recent_history,
+        "observation": obs,
+    }
+
+
 class ScriptedModel:
     def __init__(self, *actions):
         self.actions, self.messages = list(actions), []
@@ -36,7 +65,7 @@ class ScriptedModel:
         assert self.actions, "Unexpected model call"
         action = self.actions.pop(0)
         if callable(action):
-            action = action(json.loads(messages[-1]["content"]))
+            action = action(_parse_worker_messages(messages))
         if isinstance(action, BaseException):
             raise action
         return json.dumps(action)
@@ -104,7 +133,7 @@ def test_solver_isolates_files_memory_and_persists_report(tmp_path):
     assert (run_dir / "memory.json").exists()
     assert not (run_dir / "final_flag.txt").exists()
     assert json.loads((run_dir.parent / "result.json").read_text())["run_id"] == result.run_id
-    payload = json.loads(model.messages[0][-1]["content"])
+    payload = _parse_worker_messages(model.messages[0])
     assert payload["role"] == "solver"
     assert payload["current_run_id"] == result.run_id
     assert "finish_worker" in payload["allowed_actions"]
@@ -130,7 +159,7 @@ def test_worker_permission_is_enforced_at_dispatch(tmp_path):
     result = worker.run_solver(task(allowed_tools=["read_file"]))
     assert result.status == "completed"
     assert executor.calls == []
-    available = json.loads(model.messages[0][-1]["content"])["available_tools"]
+    available = _parse_worker_messages(model.messages[0])["available_tools"]
     assert [spec["name"] for spec in available] == ["read_file"]
     with sqlite3.connect(worker.task_run_dir("inspect") / "executions.sqlite") as connection:
         saved = json.loads(connection.execute("SELECT result_json FROM tool_executions").fetchone()[0])
@@ -145,7 +174,7 @@ def test_verifier_requires_its_own_successful_command_evidence(tmp_path):
     assert result.verdict == "supported"
     assert result.candidate_flags == ["flag{verified}"]
     assert result.evidence[0].run_id == result.run_id
-    payload = json.loads(model.messages[0][-1]["content"])
+    payload = _parse_worker_messages(model.messages[0])
     assert payload["role"] == "verifier"
     assert payload["worker_results"][0]["run_id"] == "other-run"
 

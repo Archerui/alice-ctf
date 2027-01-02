@@ -10,6 +10,7 @@ from alice_ctf.graph_runtime import GraphRuntime
 from alice_ctf.logger import RunLogger
 from alice_ctf.loop import AgentLoop
 from alice_ctf.notebook import NOTEBOOK_FILENAME
+from alice_ctf.prompt import parse_sections
 from alice_ctf.schema import Category, Challenge, Limits
 from alice_ctf.task_context import build_context
 
@@ -48,9 +49,8 @@ def make_loop(path, model, *, resume=None, remote=None, description=None, planni
     )
 
 
-def user_payload(messages):
-    text = messages[-1]["content"]
-    return json.loads(text[text.index("{"):])
+def anchor_sections(messages):
+    return parse_sections(messages[1]["content"])
 
 
 def test_discover_load_resource_survives_history_and_resume(tmp_path):
@@ -79,19 +79,22 @@ def test_discover_load_resource_survives_history_and_resume(tmp_path):
     loop = make_loop(tmp_path, model)
     with pytest.raises(KeyboardInterrupt):
         loop.run()
-    initial = user_payload(model.messages[0])
-    assert len(initial["available_tools"]) == 11
-    assert any(item["name"] == "edit_file" for item in initial["available_tools"])
-    assert len(initial["skill_catalog"]) == len(loop.knowledge.catalog())
-    assert len(initial["skill_catalog"]) >= 18
-    assert any(item["id"] == "rsa-factorization" for item in initial["skill_catalog"])
-    assert all("body" not in item for item in initial["skill_catalog"])
-    assert initial["structured_context"]["active_skills"] == []
+    initial = anchor_sections(model.messages[0])
+    available_tools = json.loads(initial["available_tools"])
+    skill_catalog = json.loads(initial["skill_catalog"])
+    assert len(available_tools) == 11
+    assert any(item["name"] == "edit_file" for item in available_tools)
+    assert len(skill_catalog) == len(loop.knowledge.catalog())
+    assert len(skill_catalog) >= 18
+    assert any(item["id"] == "rsa-factorization" for item in skill_catalog)
+    assert all("body" not in item for item in skill_catalog)
+    assert "active_skills" not in initial
     assert all(entry.status == "success" for entry in loop.state.tool_history)
-    later = user_payload(model.messages[-1])
-    assert len(later["recent_history"]) == 6
-    assert all(entry.get("tool") != "record_memory" for entry in later["recent_history"])
-    context = later["structured_context"]
+    # Multi-turn append-only conversation preserves exact prefix across steps!
+    assert len(model.messages[-1]) == 2 + 2 * 10
+    assert model.messages[-1][:2] == model.messages[0][:2]
+    # Structured context built from state retains early facts, rejected revisions, and both loaded skills.
+    context = build_context(loop)
     assert any(item["text"] == "RSA modulus is 77" for item in context["key_facts"])
     rejected = next(item for item in context["failed_attempts"] if item["status"] == "rejected")
     assert rejected["revisions"][0]["text"] == "Single-byte XOR may work"
@@ -104,7 +107,8 @@ def test_discover_load_resource_survives_history_and_resume(tmp_path):
     resumed.knowledge.catalog = forbidden
     assert resumed.run().status == "done"
     assert resumed.state.active_skills == loop.state.active_skills
-    assert "RSA modulus is 77" in resumed_model.messages[0][-1]["content"]
+    # Resumed multi-turn conversation still contains the recorded fact in its persisted turns!
+    assert any("RSA modulus is 77" in msg["content"] for msg in resumed_model.messages[0])
     published = json.loads((loop.logger.run_dir / "memory.json").read_text())
     assert published["items"] == resumed.state.memory_items
     assert "Structured memory" in (tmp_path / NOTEBOOK_FILENAME).read_text()
@@ -211,7 +215,9 @@ def test_planning_uses_same_memory_and_progressive_skills(tmp_path):
     loop.run()
     assert "crypto" in loop.state.active_skills
     assert build_context(loop)["active_skills"][0]["id"] == "crypto"
-    assert user_payload(loop.llm.messages[-1])["structured_context"]["plan"]["chosen_strategy"] == "RSA triage"
+    # Entering solve phase after planning starts a new solve epoch anchor containing the active plan.
+    solve_anchor = anchor_sections(loop.llm.messages[-1])
+    assert json.loads(solve_anchor["active_plan"])["chosen_strategy"] == "RSA triage"
 
 
 def test_search_skills_does_not_pollute_active_skills(tmp_path):
@@ -226,8 +232,8 @@ def test_search_skills_does_not_pollute_active_skills(tmp_path):
     assert len(loop.state.knowledge_queries) == 1
     assert loop.state.knowledge_queries[0]["tool"] == "search_skills"
     assert len(loop.state.knowledge_queries[0]["results"]) >= 2
-    after_search = user_payload(model.messages[1])["structured_context"]
-    assert after_search["active_skills"] == []
-    after_load = user_payload(model.messages[3])["structured_context"]
-    assert [item["id"] for item in after_load["active_skills"]] == ["rsa-factorization"]
-    assert after_load["active_skills"][0]["body"]
+    assert "active_skills" not in anchor_sections(model.messages[1])
+    assert [item["id"] for item in build_context(loop)["active_skills"]] == ["rsa-factorization"]
+    assert build_context(loop)["active_skills"][0]["body"]
+    # Loaded skill body is directly visible in the turn observation after load_skill.
+    assert "Loaded skill: rsa-factorization" in model.messages[3][-1]["content"]
