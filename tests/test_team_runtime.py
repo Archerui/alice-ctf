@@ -678,12 +678,14 @@ def test_worker_executor_preserves_parent_sandbox_profile_and_enforces_network(t
 
     assert local_worker.profile == parent_executor.profile
     assert local_worker.profile.name == "crypto"
-    assert local_worker.profile.memory == "2g"
+    assert local_worker.profile.memory == "4g"
+    assert local_worker.memory == "4g"
     assert local_worker.image_name == "alice-sandbox:crypto"
     assert local_worker.network_mode == "none"
 
     assert remote_worker.profile == parent_executor.profile
     assert remote_worker.profile.name == "crypto"
-    assert remote_worker.profile.memory == "2g"
+    assert remote_worker.profile.memory == "4g"
+    assert remote_worker.memory == "4g"
     assert remote_worker.image_name == "alice-sandbox:crypto"
     assert remote_worker.network_mode == "restricted-lab"

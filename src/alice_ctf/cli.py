@@ -216,6 +216,20 @@ def solve(
             help="Docker network for sandbox commands: bridge (default), none (offline), or a custom Docker network name (e.g. an --internal network).",
         ),
     ] = None,
+    memory: Annotated[
+        str | None,
+        typer.Option(
+            "--memory",
+            help="Override sandbox container memory limit (e.g. 1g, 2g, 4g; max 4g).",
+        ),
+    ] = None,
+    cpus: Annotated[
+        str | None,
+        typer.Option(
+            "--cpus",
+            help="Override sandbox container CPU limit (e.g. 2, 4; clamped to host cores).",
+        ),
+    ] = None,
     new_run: Annotated[
         bool,
         typer.Option("--new", help="Start a fresh run instead of resuming the latest unfinished or solved run."),
@@ -244,6 +258,8 @@ def solve(
         multi_agent,
         workers is not None,
         network is not None,
+        memory is not None,
+        cpus is not None,
     ])
 
     if run is not None:
@@ -288,6 +304,8 @@ def solve(
         executor = DockerExecutor.for_category(
             challenge.category,
             network_mode=network if network is not None else "bridge",
+            memory=memory,
+            cpus=cpus,
         )
     except ValueError as exc:
         console.print(str(exc), style="red", markup=False, soft_wrap=True)
@@ -404,11 +422,32 @@ def _saved_executor(manifest: RunManifest, challenge: Challenge) -> DockerExecut
     network = config.get("network", "none")
     if not isinstance(network, str):
         raise ValueError("Invalid saved sandbox network configuration")
+    memory = config.get("memory")
+    if memory is not None and not isinstance(memory, str):
+        raise ValueError("Invalid saved sandbox memory configuration")
+    cpus = config.get("cpus")
+    if cpus is not None and not isinstance(cpus, str):
+        raise ValueError("Invalid saved sandbox CPU configuration")
+    persistent = config.get("persistent", True)
+    if not isinstance(persistent, bool):
+        raise ValueError("Invalid saved sandbox persistence configuration")
     if "profile" in config:
         if not isinstance(config["profile"], str):
             raise ValueError("Invalid saved sandbox profile")
-        return DockerExecutor(profile=config["profile"], network_mode=network)
-    return DockerExecutor.for_category(challenge.category, network_mode=network)
+        return DockerExecutor(
+            profile=config["profile"],
+            network_mode=network,
+            memory=memory,
+            cpus=cpus,
+            persistent=persistent,
+        )
+    return DockerExecutor.for_category(
+        challenge.category,
+        network_mode=network,
+        memory=memory,
+        cpus=cpus,
+        persistent=persistent,
+    )
 
 
 def _decide_auto_resume(*, workdir: Path, language) -> _AutoResumeDecision:

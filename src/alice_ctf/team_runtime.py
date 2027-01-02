@@ -60,6 +60,9 @@ class TeamLoop(AgentLoop):
                 self.executor.image_name,
                 profile=self.executor.profile,
                 network_mode="none" if remote_access == "none" else self.executor.network_mode,
+                memory=self.executor.memory,
+                cpus=self.executor.cpus,
+                persistent=self.executor.persistent,
             )
         # Embedders can supply an explicit factory for non-Docker executors;
         # they own equivalent isolation/network enforcement for those tools.

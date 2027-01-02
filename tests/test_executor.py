@@ -7,13 +7,17 @@ import pytest
 from alice_ctf.executor import (
     BUILD_CACHE_PRUNE_UNTIL,
     DockerExecutor,
+    HOST_PID_LABEL,
     MANAGED_CONTAINER_LABEL,
     SANDBOX_HASH_LABEL,
     SANDBOX_PROFILE_LABEL,
+    SESSION_CONTAINER_LABEL,
     docker_network_mode,
     sandbox_context_hash,
     sandbox_profile_for_category,
     truncate_text,
+    validate_cpus_limit,
+    validate_memory_limit,
 )
 from alice_ctf.schema import Category, Remote
 
@@ -38,37 +42,75 @@ def test_docker_network_mode_is_bridge_with_or_without_remote() -> None:
     assert docker_network_mode(Remote(host="chall.test", port=31337)) == "bridge"
 
 
-def test_docker_executor_runs_as_host_user(monkeypatch, tmp_path: Path) -> None:
-    captured = {}
+def test_memory_limit_caps_at_4g_and_validates_format() -> None:
+    assert validate_memory_limit("512m") == "512m"
+    assert validate_memory_limit("1G") == "1g"
+    assert validate_memory_limit("4g") == "4g"
+    assert validate_memory_limit("4096m") == "4096m"
+    for bad in ("8g", "5g", "4097m", "64m", "0g", "abc", "4gb"):
+        with pytest.raises(ValueError, match="memory"):
+            validate_memory_limit(bad)
 
-    def fake_ensure_image() -> None:
-        return None
+
+def test_cpus_limit_validation_and_host_clamping(monkeypatch, tmp_path: Path) -> None:
+    assert validate_cpus_limit("2") == "2"
+    assert validate_cpus_limit("4.0") == "4"
+    assert validate_cpus_limit("1.5") == "1.5"
+    for bad in ("0", "-1", "abc", "128"):
+        with pytest.raises(ValueError, match="cpus"):
+            validate_cpus_limit(bad)
+
+    monkeypatch.setattr("alice_ctf.executor.os.cpu_count", lambda: 2)
+    executor = DockerExecutor.for_category(Category.CRYPTO)
+    assert executor.cpus == "4"
+    assert executor._effective_cpus() == "2"
+
+
+def test_docker_executor_runs_as_host_user_and_reuses_persistent_session(monkeypatch, tmp_path: Path) -> None:
+    commands = []
 
     def fake_run(command, **kwargs):
-        if command[:2] == ["docker", "create"]:
-            captured["command"] = command
-
-        class Completed:
-            returncode = 0
-            stdout = ""
-            stderr = ""
-
-        return Completed()
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.os.getuid", lambda: 1234)
     monkeypatch.setattr("alice_ctf.executor.os.getgid", lambda: 5678)
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
 
     executor = DockerExecutor()
-    executor.ensure_image = fake_ensure_image
-    executor.run("true", tmp_path, Remote(), 1, 1000)
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    try:
+        res1 = executor.run("echo one", tmp_path, Remote(), 10, 1000)
+        res2 = executor.run("echo two", tmp_path, Remote(), 10, 1000)
+    finally:
+        executor.close()
 
-    assert "--user" in captured["command"]
-    assert "1234:5678" in captured["command"]
+    assert res1.stdout == "ok\n" and res2.stdout == "ok\n"
+    # create + start once, then 2x exec, then 1x rm on close().
+    assert [cmd[:2] for cmd in commands] == [
+        ["docker", "create"],
+        ["docker", "start"],
+        ["docker", "exec"],
+        ["docker", "exec"],
+        ["docker", "rm"],
+    ]
+    create_cmd = commands[0]
+    name = create_cmd[create_cmd.index("--name") + 1]
+    assert name.startswith("alice-session-")
+    assert "--init" in create_cmd
+    assert "--user" in create_cmd and "1234:5678" in create_cmd
+    assert SESSION_CONTAINER_LABEL in create_cmd
+    assert any(arg.startswith(f"{HOST_PID_LABEL}=") for arg in create_cmd)
+    assert any(arg.startswith("/tmp:rw,exec,nosuid,nodev,size=") for arg in create_cmd)
+    assert "HOME=/tmp/alice-home" in create_cmd
+    assert "SAGE_DOT_SAGE=/tmp/alice-home/.sage" in create_cmd
+    assert commands[1] == ["docker", "start", name]
+    assert commands[2][commands[2].index(name) + 1] == "setsid"
+    assert commands[4] == ["docker", "rm", "--force", name]
 
 
 @pytest.mark.parametrize("network_mode", ["none", "bridge", "alice-blind-net"])
-def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, network_mode):
+def test_docker_dispatch_enforces_configured_network_in_ephemeral_mode(monkeypatch, tmp_path, network_mode):
     commands = []
 
     def fake_run(command, **kwargs):
@@ -76,7 +118,7 @@ def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, netw
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
-    executor = DockerExecutor(network_mode=network_mode)
+    executor = DockerExecutor(network_mode=network_mode, persistent=False)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     executor.run("true", tmp_path, Remote(host="chall.test", port=31337), 1, 1000)
 
@@ -89,6 +131,115 @@ def test_docker_dispatch_enforces_configured_network(monkeypatch, tmp_path, netw
     assert MANAGED_CONTAINER_LABEL in command
     assert command[command.index("--network") + 1] == network_mode
     assert f"{tmp_path.resolve()}:/work:rw" in command
+
+
+@pytest.mark.parametrize("network_mode", ["none", "bridge", "alice-blind-net"])
+def test_docker_persistent_session_enforces_configured_network(monkeypatch, tmp_path, network_mode):
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    executor = DockerExecutor(network_mode=network_mode, persistent=True)
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    try:
+        executor.run("true", tmp_path, Remote(host="chall.test", port=31337), 1, 1000)
+    finally:
+        executor.close()
+
+    create_cmd = commands[0]
+    assert MANAGED_CONTAINER_LABEL in create_cmd
+    assert SESSION_CONTAINER_LABEL in create_cmd
+    assert create_cmd[create_cmd.index("--network") + 1] == network_mode
+    assert f"{tmp_path.resolve()}:/work:rw" in create_cmd
+
+
+def test_persistent_timeout_kills_process_group_and_keeps_session_or_resets_on_kill_failure(monkeypatch, tmp_path: Path) -> None:
+    # Case 1: PGID kill succeeds -> session stays alive for next command.
+    commands = []
+    exec_count = 0
+
+    def fake_run_keep(command, **kwargs):
+        nonlocal exec_count
+        commands.append(command)
+        if command[:2] == ["docker", "exec"] and "setsid" in command:
+            exec_count += 1
+            if exec_count == 1:
+                raise subprocess.TimeoutExpired(command, 1, output=b"partial")
+        return SimpleNamespace(returncode=0, stdout="next-ok", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run_keep)
+    executor = DockerExecutor(persistent=True)
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    try:
+        r1 = executor.run("sleep 30", tmp_path, Remote(), 1, 1000)
+        r2 = executor.run("echo hi", tmp_path, Remote(), 1, 1000)
+    finally:
+        executor.close()
+
+    assert r1.timed_out is True and r1.stdout == "partial"
+    assert r2.stdout == "next-ok"
+    # Only ONE create/start happened even after the timeout!
+    assert sum(1 for c in commands if c[:2] == ["docker", "create"]) == 1
+    assert any(c[:2] == ["docker", "exec"] and "kill -TERM" in " ".join(c) for c in commands)
+
+    # Case 2: PGID kill fails -> session container is force-removed and recreated on next command.
+    commands2 = []
+    exec_count2 = 0
+
+    def fake_run_reset(command, **kwargs):
+        nonlocal exec_count2
+        commands2.append(command)
+        if command[:2] == ["docker", "exec"] and "setsid" in command:
+            exec_count2 += 1
+            if exec_count2 == 1:
+                raise subprocess.TimeoutExpired(command, 1, output=b"hung")
+        elif command[:2] == ["docker", "exec"] and "kill -TERM" in " ".join(command):
+            return SimpleNamespace(returncode=1, stdout="", stderr="container unresponsive")
+        return SimpleNamespace(returncode=0, stdout="fresh-ok", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run_reset)
+    executor2 = DockerExecutor(persistent=True)
+    monkeypatch.setattr(executor2, "ensure_image", lambda: None)
+    try:
+        r3 = executor2.run("sleep 30", tmp_path, Remote(), 1, 1000)
+        r4 = executor2.run("echo hi", tmp_path, Remote(), 1, 1000)
+    finally:
+        executor2.close()
+
+    assert r3.timed_out is True
+    assert r4.stdout == "fresh-ok"
+    assert sum(1 for c in commands2 if c[:2] == ["docker", "create"]) == 2
+    assert sum(1 for c in commands2 if c[:2] == ["docker", "rm"]) == 2
+
+
+def test_persistent_session_auto_recovers_when_container_dies_between_commands(monkeypatch, tmp_path: Path) -> None:
+    commands = []
+    exec_calls = 0
+
+    def fake_run(command, **kwargs):
+        nonlocal exec_calls
+        commands.append(command)
+        if command[:2] == ["docker", "exec"] and "setsid" in command:
+            exec_calls += 1
+            if exec_calls == 2:
+                return SimpleNamespace(returncode=1, stdout="", stderr="Error response from daemon: Container xyz is not running")
+        return SimpleNamespace(returncode=0, stdout=f"ok-{exec_calls}", stderr="")
+
+    monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    executor = DockerExecutor(persistent=True)
+    monkeypatch.setattr(executor, "ensure_image", lambda: None)
+    try:
+        r1 = executor.run("echo 1", tmp_path, Remote(), 5, 1000)
+        r2 = executor.run("echo 2", tmp_path, Remote(), 5, 1000)
+    finally:
+        executor.close()
+
+    assert r1.stdout == "ok-1"
+    assert r2.stdout == "ok-3"
+    assert sum(1 for c in commands if c[:2] == ["docker", "create"]) == 2
 
 
 def test_docker_build_output_is_captured(monkeypatch) -> None:
@@ -123,35 +274,31 @@ def test_docker_build_output_is_captured(monkeypatch) -> None:
     assert build_kwargs["check"] is False
 
 
-def test_ensure_image_reaps_stale_exited_managed_containers(monkeypatch) -> None:
+def test_ensure_image_reaps_stale_exited_and_dead_host_session_containers(monkeypatch) -> None:
     commands = []
 
     def fake_run(command, **kwargs):
         commands.append(command)
-        if command[:2] == ["docker", "ps"]:
+        if command[:2] == ["docker", "ps"] and "-aq" in command:
             return SimpleNamespace(returncode=0, stdout="dead1\ndead2\n", stderr="")
+        if command[:2] == ["docker", "ps"] and f"label={SESSION_CONTAINER_LABEL}" in command:
+            return SimpleNamespace(returncode=0, stdout="orphan-sess 999999\nalive-sess 12345\n", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
-            # Return matching context hash so no rebuild is needed.
             from importlib import resources
             with resources.as_file(resources.files("alice_ctf").joinpath("sandbox")) as sandbox_dir:
                 return SimpleNamespace(returncode=0, stdout=sandbox_context_hash(sandbox_dir, profile="base") + "\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
+    monkeypatch.setattr("alice_ctf.executor._pid_is_dead", lambda pid: pid == 999999)
     monkeypatch.setattr(DockerExecutor, "ensure_available", lambda _self: None)
 
     executor = DockerExecutor()
     executor.ensure_image()
 
-    assert [
-        "docker", "ps", "-aq",
-        "--filter", f"label={MANAGED_CONTAINER_LABEL}",
-        "--filter", "status=exited",
-        "--filter", "status=dead",
-    ] in commands
-    assert ["docker", "rm", "--force", "dead1", "dead2"] in commands
+    assert ["docker", "rm", "--force", "dead1", "dead2", "orphan-sess"] in commands
+    assert not any("alive-sess" in cmd for cmd in commands if cmd[:2] == ["docker", "rm"])
     assert not any(cmd[:2] == ["docker", "build"] for cmd in commands)
-    assert not any(cmd[:2] == ["docker", "builder"] for cmd in commands)
 
 
 def test_ensure_image_cleans_superseded_image_and_stale_cache_on_rebuild(monkeypatch) -> None:
@@ -216,22 +363,30 @@ def test_sandbox_context_hash_changes_when_file_changes(tmp_path: Path) -> None:
     assert first != second
 
 
+@pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize("timeout", [False, True])
-def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, timeout):
+def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, persistent, timeout):
     stdout = "line\n" * 1000
     stderr = "details\n" * 300
 
     def fake_run(command, **kwargs):
         if command[:2] in (["docker", "rm"], ["docker", "create"]):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if persistent and command[:2] == ["docker", "start"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if persistent and command[:2] == ["docker", "exec"] and "kill -TERM" in " ".join(command):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if timeout:
             raise subprocess.TimeoutExpired(command, 1, output=stdout.encode(), stderr=stderr.encode())
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=stderr)
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
-    executor = DockerExecutor()
+    executor = DockerExecutor(persistent=persistent)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
-    result = executor.run("example", tmp_path, Remote(), 1, 100)
+    try:
+        result = executor.run("example", tmp_path, Remote(), 1, 100)
+    finally:
+        executor.close()
 
     assert result.truncated
     assert result.timed_out is timeout
@@ -241,7 +396,7 @@ def test_executor_preserves_full_output_for_artifacts(monkeypatch, tmp_path, tim
 
 
 @pytest.mark.parametrize("outcome", ["success", "timeout", "interrupt", "error"])
-def test_command_container_is_reaped_on_every_exit(monkeypatch, tmp_path, outcome):
+def test_ephemeral_command_container_is_reaped_on_every_exit(monkeypatch, tmp_path, outcome):
     containers = {"another-active-run"}
     names = []
 
@@ -266,7 +421,7 @@ def test_command_container_is_reaped_on_every_exit(monkeypatch, tmp_path, outcom
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
-    executor = DockerExecutor()
+    executor = DockerExecutor(persistent=False)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     for _ in range(2):
         if outcome in {"interrupt", "error"}:
@@ -286,7 +441,7 @@ def test_already_auto_removed_container_is_not_an_error(monkeypatch, tmp_path):
         return SimpleNamespace(returncode=0, stdout="done", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
-    executor = DockerExecutor()
+    executor = DockerExecutor(persistent=False)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     assert executor.run("true", tmp_path, Remote(), 1, 1000).stdout == "done"
 
@@ -301,7 +456,7 @@ def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_p
         return SimpleNamespace(returncode=0, stdout="done", stderr="")
 
     monkeypatch.setattr("alice_ctf.executor.subprocess.run", fake_run)
-    executor = DockerExecutor()
+    executor = DockerExecutor(persistent=False)
     monkeypatch.setattr(executor, "ensure_image", lambda: None)
     if interrupted:
         with pytest.raises(KeyboardInterrupt) as error:
@@ -309,7 +464,6 @@ def test_cleanup_failure_is_reported_without_losing_interrupt(monkeypatch, tmp_p
         assert "alice-command-" in error.value.__notes__[0]
         assert "Cannot clean up sandbox" in caplog.text
     else:
-        # An exception being handled by the caller must not hide this failure.
         try:
             raise ValueError("unrelated caller exception")
         except ValueError:
@@ -342,7 +496,7 @@ def test_sandbox_profile_for_category_mapping(category, expected_profile, expect
     assert profile.image_name == expected_image
 
 
-def test_for_category_crypto_lazy_builds_base_then_crypto_and_sets_memory(monkeypatch, tmp_path: Path) -> None:
+def test_for_category_crypto_lazy_builds_base_then_crypto_and_sets_4g_memory(monkeypatch, tmp_path: Path) -> None:
     build_commands = []
     create_commands = []
 
@@ -365,10 +519,17 @@ def test_for_category_crypto_lazy_builds_base_then_crypto_and_sets_memory(monkey
     executor = DockerExecutor.for_category(Category.CRYPTO)
     assert executor.profile.name == "crypto"
     assert executor.image_name == "alice-sandbox:crypto"
-    assert executor.profile.memory == "2g"
+    assert executor.profile.memory == "4g"
+    assert executor.memory == "4g"
+    assert executor.profile.pids_limit == 512
     assert executor.persistence_identity()["profile"] == "crypto"
+    assert executor.persistence_identity()["memory"] == "4g"
+    assert executor.persistence_identity()["persistent"] is True
 
-    executor.run("sage --version", tmp_path, Remote(), 1, 1000)
+    try:
+        executor.run("sage --version", tmp_path, Remote(), 1, 1000)
+    finally:
+        executor.close()
 
     assert len(build_commands) == 2
     assert build_commands[0][build_commands[0].index("-t") + 1] == "alice-sandbox:base"
@@ -377,7 +538,7 @@ def test_for_category_crypto_lazy_builds_base_then_crypto_and_sets_memory(monkey
     assert build_commands[1][build_commands[1].index("-t") + 1] == "alice-sandbox:crypto"
     assert build_commands[1][build_commands[1].index("-f") + 1].endswith("Dockerfile.crypto")
     assert f"{SANDBOX_PROFILE_LABEL}=crypto" in build_commands[1]
-    assert create_commands[0][create_commands[0].index("--memory") + 1] == "2g"
+    assert create_commands[0][create_commands[0].index("--memory") + 1] == "4g"
     assert "alice-sandbox:crypto" in create_commands[0]
 
 
@@ -474,3 +635,40 @@ def test_concurrent_ensure_image_serializes_docker_build(monkeypatch) -> None:
         "alice-sandbox:crypto",
     ]
     assert all(ex._image_ready for ex in executors)
+
+
+def test_graph_runtime_closes_persistent_executor_on_exit(tmp_path: Path) -> None:
+    from alice_ctf.executor import CommandResult
+    from alice_ctf.loop import AgentLoop
+    from alice_ctf.schema import Challenge, Limits
+
+    class ClosingExecutor:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def run(self, command, *_args, **_kwargs):
+            return CommandResult(command, 0, "ok\n", "", 0.01)
+
+        def close(self) -> None:
+            self.closed += 1
+
+    class OneStepLLM:
+        def __init__(self) -> None:
+            self.items = [
+                '{"action":"run_command","command":"echo hi"}',
+                '{"action":"finish","status":"done","rationale":"Done."}',
+            ]
+
+        def complete(self, _messages, **_kwargs):
+            return self.items.pop(0)
+
+    executor = ClosingExecutor()
+    loop = AgentLoop(
+        challenge=Challenge(name="close-test", limits=Limits(max_steps=3)),
+        challenge_dir=tmp_path,
+        llm=OneStepLLM(),
+        executor=executor,
+        planning_steps=0,
+    )
+    assert loop.run().status == "done"
+    assert executor.closed == 1

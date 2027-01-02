@@ -101,6 +101,11 @@ class _BoundedExecutor:
         if hasattr(self.delegate, "ensure_image"):
             self.delegate.ensure_image()
 
+    def close(self) -> None:
+        close = getattr(self.delegate, "close", None)
+        if callable(close):
+            close()
+
     def run(self, command, workdir, remote, timeout_sec, max_output_chars):
         remaining = self.control.remaining()
         if self.control.cancel_event.is_set() or remaining <= 0:
@@ -387,6 +392,13 @@ class WorkerRunner:
                 outcome, failure = exc.status, str(exc)
             except Exception as exc:
                 outcome, failure = "failed", f"{type(exc).__name__}: {exc}"
+            finally:
+                close = getattr(executor, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
             # Only the graph checkpoint may certify evidence. state.json can be
             # ahead of the checkpoint after a failed node and is not read here.
             state = _committed_state(loop)

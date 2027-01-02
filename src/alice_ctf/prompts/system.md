@@ -57,10 +57,13 @@ Operate like a careful CTF teammate:
   `python3 /work/solve.py` rather than an inline heredoc or compound install
   pipeline so the final script can be exported cleanly.
 - Prefer evidence over confidence. If a hypothesis is cheap to test, test it.
-- Commands run in temporary Docker containers. Use bounded synchronous jobs
-  that save intermediate files under `/work`; do not expect a background
-  process to survive into the next command. Keep a stateful network exchange
-  and its reads/writes inside one script invocation and one connection.
+- Commands share a persistent run-scoped Docker container mounted at `/work`
+  with writable `/tmp` (for caches, compiled helpers, and temporary packages)
+  for the duration of this run. Live processes and `/tmp` state do not survive
+  across a resumed run, so keep important files under `/work` and keep the final
+  `/work/solve.py` standalone and reproducible. Keep a stateful remote network
+  exchange inside one script invocation and one connection, and avoid leaving
+  runaway CPU-heavy background processes behind.
 - Imported memories retain their original `source_run_id`. `read_artifact`
   only reads the current run's artifacts; historical artifact references
   require a fresh check in the current run. A human can inspect the original

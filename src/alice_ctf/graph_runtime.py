@@ -258,6 +258,12 @@ class GraphRuntime:
                     loop._save_state()
                     raise
                 finally:
+                    close = getattr(loop.executor, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception as exc:
+                            loop.logger.log("sandbox_close_error", reason=f"{type(exc).__name__}: {exc}")
                     if publish_memory:
                         try:
                             committed = graph.get_state(self.config)
